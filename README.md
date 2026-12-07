@@ -404,3 +404,10 @@ The `win32-x64` package bundles the CLI and the Windows installer:
 **Owlr AI: Set Up Agents** installs the CLI into `~/.cargo/bin`, adds it to the
 user `PATH` and runs `owlr init`. The universal package has no binaries and is
 what macOS and Linux receive.
+
+To release a new version, update the extension version in `vscode/package.json`
+and its npm lockfile, then push a tag matching that version (for example,
+`v0.1.18`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
+extension tests, builds both VSIX files on Windows and publishes them to
+`JJordan0C.owlr` with Marketplace Trusted Publishing. Running the workflow
+manually builds and tests the packages without publishing them.
