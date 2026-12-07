@@ -23,7 +23,11 @@ test("the extension loads a saved pause and observes user switches while open", 
         rmSync(home, { recursive: true, force: true });
     });
     assert.deepEqual(states, [false]);
-    const next = () => once(events, "change", { signal: AbortSignal.timeout(5000) });
+    // The production watcher lets Node exit. Keep the test alive until events arrive.
+    const controller = new AbortController();
+    const deadline = setTimeout(() => controller.abort(), 5000);
+    t.after(() => clearTimeout(deadline));
+    const next = () => once(events, "change", { signal: controller.signal });
     const resumed = next();
     unlinkSync(marker);
     assert.deepEqual(await resumed, [true]);
