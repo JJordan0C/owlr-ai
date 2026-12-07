@@ -1,0 +1,129 @@
+import { existsSync } from "node:fs";
+import * as path from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import * as vscode from "vscode";
+
+type Reply = { started: true } | { output: string } | { exit: number } | { error: string };
+export type TerminalAgent = "codex" | "claude-code" | "generic";
+const tabs = {
+    codex: { name: "Codex PowerShell", color: new vscode.ThemeColor("owlr.codexTerminal") },
+    "claude-code": { name: "Claude Code PowerShell", color: new vscode.ThemeColor("owlr.claudeTerminal") },
+    generic: { name: "Agent PowerShell", color: undefined }
+};
+
+function powerShell() {
+    if (process.platform !== "win32") return "pwsh";
+    const candidates = [
+        path.join(process.env.ProgramFiles || "C:\\Program Files", "PowerShell/7/pwsh.exe"),
+        path.join(process.env.LOCALAPPDATA || "", "Microsoft/WindowsApps/pwsh.exe")
+    ];
+    return candidates.find(p => path.isAbsolute(p) && existsSync(p)) || "powershell.exe";
+}
+
+function waitForShell(terminal: vscode.Terminal): Promise<vscode.TerminalShellIntegration> {
+    if (terminal.shellIntegration) return Promise.resolve(terminal.shellIntegration);
+    return new Promise((resolve, reject) => {
+        const ready = vscode.window.onDidChangeTerminalShellIntegration(event => {
+            if (event.terminal === terminal) { cleanup(); resolve(event.shellIntegration); }
+        });
+        const closed = vscode.window.onDidCloseTerminal(t => {
+            if (t === terminal) { cleanup(); reject(new Error("Agent PowerShell was closed")); }
+        });
+        const timeout = setTimeout(() => {
+            cleanup();
+            reject(new Error("PowerShell shell integration did not start. Check terminal.integrated.shellIntegration.enabled."));
+        }, 15000);
+        function cleanup() { clearTimeout(timeout); ready.dispose(); closed.dispose(); }
+    });
+}
+
+export class AgentTerminal implements vscode.Disposable {
+    private terminal?: vscode.Terminal;
+    private running?: vscode.TerminalShellExecution;
+    private claimed = false;
+    private disposed = false;
+    private initialized?: vscode.Terminal;
+    private readonly subscriptions = [
+        vscode.window.onDidStartTerminalShellExecution(e => {
+            if (e.terminal === this.terminal) this.running = e.execution;
+        }),
+        vscode.window.onDidEndTerminalShellExecution(e => {
+            if (e.execution === this.running) this.running = undefined;
+        }),
+        vscode.window.onDidCloseTerminal(t => {
+            if (t === this.terminal) { this.terminal = undefined; this.running = undefined; this.initialized = undefined; }
+        })
+    ];
+
+    constructor(private readonly cwd: string, private readonly owner: TerminalAgent) {}
+
+    async run(command: string, reply: (message: Reply) => Promise<void>) {
+        const tab = tabs[this.owner];
+        if (this.claimed || this.running) { await reply({ error: tab.name + " is busy" }); return; }
+        this.claimed = true;
+        try {
+            if (this.disposed || !vscode.workspace.isTrusted) throw new Error("Trusted workspace required");
+            this.terminal ??= vscode.window.createTerminal({
+                ...tab, cwd: this.cwd, shellPath: powerShell(), isTransient: true,
+                location: vscode.TerminalLocation.Panel, iconPath: new vscode.ThemeIcon("terminal-powershell")
+            });
+            const terminal = this.terminal;
+            terminal.show(true);
+            await reply({ started: true });
+            const shell = await waitForShell(terminal);
+            if (this.running || this.disposed || terminal !== this.terminal) throw new Error("Terminal unavailable or busy");
+
+            if (this.initialized !== terminal) {
+                const script = path.join(__dirname, "../shell/agent-prompt.ps1").replace(/'/g, "''");
+                if (await this.execute(terminal, shell, ". '" + script + "'", reply) !== 0) {
+                    throw new Error("Could not initialize PowerShell exit reporting");
+                }
+                this.initialized = terminal;
+            }
+            const exit = await this.execute(terminal, shell, command, reply);
+            await reply({ exit });
+        } catch (error) {
+            await reply({ error: error instanceof Error ? error.message : String(error) });
+        } finally {
+            this.claimed = false;
+        }
+    }
+
+    private async execute(terminal: vscode.Terminal, shell: vscode.TerminalShellIntegration,
+        command: string, reply: (message: Reply) => Promise<void>): Promise<number> {
+        const listeners: vscode.Disposable[] = [];
+        let finished = false;
+        try {
+            const execution = shell.executeCommand(command);
+            const ended = new Promise<number | undefined>(resolve => {
+                listeners.push(vscode.window.onDidEndTerminalShellExecution(e => {
+                    if (e.execution === execution) resolve(e.exitCode);
+                }));
+            });
+            const closed = new Promise<number>((resolve, reject) => listeners.push(vscode.window.onDidCloseTerminal(t => {
+                if (t !== terminal) return;
+                if (t.exitStatus?.reason === vscode.TerminalExitReason.Process && t.exitStatus.code !== undefined) resolve(t.exitStatus.code);
+                else reject(new Error("PowerShell closed during execution"));
+            })));
+            const output = (async () => {
+                for await (const chunk of execution.read()) {
+                    if (finished) break;
+                    const text = stripVTControlCharacters(chunk);
+                    if (text) await reply({ output: text });
+                }
+            })();
+            // An explicit PowerShell exit may close the PTY without ending the
+            // execution's read iterator. The process status then completes the job.
+            const exit = await Promise.race([Promise.all([ended, output]).then(([code]) => code), closed]);
+            if (exit !== undefined) return exit;
+            if (terminal.exitStatus?.code !== undefined) return terminal.exitStatus.code;
+            throw new Error("PowerShell did not report an exit status");
+        } finally { finished = true; listeners.forEach(l => l.dispose()); }
+    }
+
+    dispose() {
+        this.disposed = true;
+        this.terminal?.dispose();
+        this.subscriptions.forEach(l => l.dispose());
+    }
+}

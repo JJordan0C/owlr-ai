@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- A · Geometric: a solid owl face, one eye per agent colour -->
+  <rect width="128" height="128" rx="28" fill="#15161B"/>
+  <!-- outward ear tufts, a brow that dips between the eyes, body tapering down -->
+  <path d="M14 22 L42 38 Q64 50 86 38 L114 22 L106 62 Q108 98 64 114 Q20 98 22 62 Z" fill="#2B2D37"/>
+  <circle cx="44" cy="66" r="18" fill="#F29455"/>
+  <circle cx="84" cy="66" r="18" fill="#559DFF"/>
+  <circle cx="44" cy="66" r="9" fill="#15161B"/>
+  <circle cx="84" cy="66" r="9" fill="#15161B"/>
+  <circle cx="47.5" cy="62.5" r="3" fill="#FFFFFF"/>
+  <circle cx="87.5" cy="62.5" r="3" fill="#FFFFFF"/>
+  <path d="M57 86 L71 86 L64 97 Z" fill="#D9DBE3"/>
+</svg>

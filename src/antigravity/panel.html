@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Last AI Changes</title>
+<style>
+:root{color-scheme:light dark;font:14px system-ui;color:var(--color-text-primary,CanvasText);background:var(--color-background-primary,Canvas);--accent:#477ee8}
+*{box-sizing:border-box} body{margin:0} header,footer{display:flex;align-items:center;gap:.8rem;padding:.7rem 1rem;border-bottom:1px solid color-mix(in srgb,currentColor 18%,transparent);flex-wrap:wrap}
+header strong{overflow-wrap:anywhere} #status{color:var(--color-text-secondary,GrayText)}
+main{height:clamp(240px,72vh,900px);overflow:auto;display:flex;align-items:flex-start}
+pre{line-height:21px;font-family:var(--font-mono,Consolas,monospace);font-size:13px;margin:0;padding:12px 0;tab-size:4}
+#numbers{position:sticky;left:0;user-select:none;text-align:right;padding-inline:12px;color:GrayText;background:var(--color-background-primary,Canvas)}
+#code{flex:1;padding-right:2rem} #mark{color:inherit;background:color-mix(in srgb,var(--accent) 23%,transparent)}
+#caret{border-left:2px solid var(--accent);position:relative} #caret::after{content:attr(data-agent);position:absolute;bottom:1.1em;background:var(--accent);color:white;padding:0 .4em;border-radius:4px;font:11px/16px system-ui;pointer-events:none}
+footer{border:0;border-top:1px solid color-mix(in srgb,currentColor 18%,transparent)} label{display:flex;align-items:center;gap:.4rem} button,select{font:inherit}
+</style></head><body>
+<header><strong id="file">Last AI Changes</strong><span id="status" role="status">Connecting…</span></header>
+<main><pre id="numbers" aria-hidden="true"></pre><pre id="code"><span id="head"></span><span id="mark"></span><i hidden id="caret"></i><span id="tail"></span></pre></main>
+<footer><label>Speed <select id="speed"><option value="40">0.5×</option><option value="80" selected>1×</option><option value="160">2×</option><option value="320">4×</option></select></label><button id="pause" disabled>Pause</button><button id="skip" disabled>Show result</button></footer>
+<script>
+const el = id => document.getElementById(id);
+const pane = document.querySelector("main");
+const WAIT = 6000;
+let cursor = 0, requestId = 0, current, anim, paused = false, polling = false, failures = 0;
+const pending = new Map();
+function send(method, params, id) { parent.postMessage({jsonrpc:"2.0", method, params, id}, "*"); }
+function call(method, params, timeout = 10000) {
+    const id = ++requestId;
+    return new Promise((resolve,reject) => {
+        const timer = setTimeout(() => {pending.delete(id); reject(Error("Panel connection timed out"));}, timeout);
+        pending.set(id, {resolve,reject,timer});
+        send(method,params,id);
+    });
+}
+window.addEventListener("message", event => {
+    const msg = event.data;
+    if (event.source !== parent || !msg || msg.jsonrpc !== "2.0") return;
+    const request = pending.get(msg.id);
+    if (!request) return;
+    clearTimeout(request.timer); pending.delete(msg.id);
+    if(msg.error) request.reject(Error(msg.error.message)); else request.resolve(msg.result);
+});
+function lineStart(text, row) {
+    let pos = 0;
+    for (let r = 1; r < row; r++) { const nl = text.indexOf("\n", pos); if (nl === -1) return text.length; pos = nl + 1; }
+    return pos;
+}
+function newlines(text) { let n = 0, i = -1; while ((i = text.indexOf("\n", i + 1)) !== -1) n++; return n; }
+// Line numbers change only when a newline is typed or removed: extend or trim them.
+function setRows(rows) {
+    const numbers = el("numbers"), shown = Number(numbers.dataset.rows || 0);
+    if (shown === rows) return;
+    if (rows > shown && shown > 0) {
+        let more = "";
+        for (let i = shown + 1; i <= rows; i++) more += "\n" + i;
+        numbers.append(more);
+    } else {
+        numbers.textContent = Array.from({length:rows},(_,i)=>i+1).join("\n");
+    }
+    numbers.dataset.rows = rows;
+}
+function scrollTo(row) {
+    const y = 12 + row*21;
+    if (y < pane.scrollTop || y+21 > pane.scrollTop+pane.clientHeight) pane.scrollTop = Math.max(0,y-pane.clientHeight/3);
+}
+function draw(text, start, end, caret) {
+    el("head").textContent = text.slice(0,start);
+    el("mark").textContent = text.slice(start,end);
+    el("tail").textContent = text.slice(end);
+    el("caret").hidden = !caret;
+    setRows(newlines(text) + 1);
+    scrollTo(newlines(text.slice(0,caret ? end : start)));
+}
+function controls(active) {
+    el("pause").disabled = el("skip").disabled = !active;
+    el("pause").textContent = paused ? "Resume" : "Pause";
+}
+function finish() {
+    if (!anim) return;
+    cancelAnimationFrame(anim.frame);
+    draw(current.text,anim.start,anim.start+anim.added.length,false);
+    anim=null; paused=false; controls(false); el("status").textContent="Edited";
+    schedule(0);
+}
+// During playback only the typed span changes: the text before and after it is set once.
+function tick(last) {
+    if (!anim || paused) return;
+    const now=performance.now();
+    anim.progress += Math.min(120,now-last)*anim.rate/1000;
+    const n=Math.min(anim.chars.length,Math.floor(anim.progress));
+    if (n === anim.chars.length) { finish(); return; }
+    if (n !== anim.shown) {
+        for (let i = anim.shown; i < n; i++) { anim.typed += anim.chars[i]; if (anim.chars[i] === "\n") anim.typedRows++; }
+        anim.shown = n;
+        el("mark").textContent = anim.typed;
+        setRows(anim.prefixRows + anim.typedRows + anim.suffixRows + 1);
+        scrollTo(anim.prefixRows + anim.typedRows);
+    }
+    anim.frame=requestAnimationFrame(()=>tick(now));
+}
+function display(event) {
+    current=event;
+    el("file").textContent=event.path;
+    const agent=event.agent==="codex"?"Codex":event.agent==="claude-code"?"Claude Code":"Agent";
+    document.documentElement.style.setProperty("--accent",agent==="Claude Code"?"#c56c39":"#477ee8");
+    el("caret").dataset.agent=agent;
+    if (event.kind!=="edit") {
+        const text=event.text, [a,b]=event.lines||[1,0];
+        const start=lineStart(text,a);
+        let end=start;
+        if (b>=a) { const last=lineStart(text,b), nl=text.indexOf("\n",last); end=nl===-1?text.length:nl; }
+        draw(text,start,end,false);
+        el("status").textContent=(event.kind==="read"?"Reading":"Before edit")+(event.lines?" · "+a+"–"+b:"");
+        return;
+    }
+    // Compare UTF-16 code units, then step back so no surrogate pair is split.
+    const old=event.before, next=event.text;
+    let front=0, back=0;
+    while(front<old.length && front<next.length && old.charCodeAt(front)===next.charCodeAt(front)) front++;
+    if (front>0 && front<next.length && /[\udc00-\udfff]/.test(next[front])) front--;
+    while(back<old.length-front && back<next.length-front && old.charCodeAt(old.length-back-1)===next.charCodeAt(next.length-back-1)) back++;
+    if (back>0 && /[\udc00-\udfff]/.test(next[next.length-back])) back--;
+    const prefix=next.slice(0,front), added=next.slice(front,next.length-back), suffix=next.slice(next.length-back);
+    anim={chars:Array.from(added),added,start:prefix.length,progress:0,shown:0,typed:"",typedRows:0,
+        prefixRows:newlines(prefix),suffixRows:newlines(suffix),rate:Number(el("speed").value)};
+    el("head").textContent=prefix; el("mark").textContent=""; el("tail").textContent=suffix; el("caret").hidden=false;
+    setRows(anim.prefixRows+anim.suffixRows+1);
+    scrollTo(anim.prefixRows);
+    el("status").textContent="Editing · "+agent; controls(true);
+    tick(performance.now());
+}
+el("speed").onchange=()=>{if(anim) anim.rate=Number(el("speed").value);};
+el("pause").onclick=()=>{if(!anim)return; paused=!paused; cancelAnimationFrame(anim.frame); controls(true); if(!paused)tick(performance.now());};
+el("skip").onclick=()=>finish();
+let timer;
+function schedule(delay) {
+    clearTimeout(timer);
+    timer = setTimeout(poll, delay);
+}
+// One request is outstanding at most. The server holds it until there is
+// activity, so an idle panel makes a round trip only every few seconds.
+async function poll() {
+    if (polling || anim || document.hidden) return;
+    polling = true;
+    let delay = 0;
+    try {
+        const result=await call("tools/call",{name:"next_activity",arguments:{after:cursor,wait:WAIT}},WAIT+4000);
+        if(result.isError)throw Error(result.content?.[0]?.text || "Could not read file activity");
+        failures = 0;
+        const event=result._meta?.activity;
+        if(event){cursor=event.seq;display(event);}
+        else if(!current)el("status").textContent="Waiting for a file read or edit";
+    } catch(error) {
+        el("status").textContent=error.message;
+        delay = Math.min(10000, 500 * 2 ** failures++);
+    } finally { polling = false; }
+    if (!anim) schedule(delay);
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) schedule(0); });
+call("ui/initialize",{protocolVersion:"2026-01-26",appInfo:{name:"last-ai-changes",version:"1.0.0"},appCapabilities:{}})
+    .then(()=>{send("ui/notifications/initialized",{});send("ui/notifications/size-changed",{height:540});poll();})
+    .catch(error=>{el("status").textContent=error.message;});
+</script></body></html>

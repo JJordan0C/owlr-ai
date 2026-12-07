@@ -1,0 +1,128 @@
+mod antigravity;
+mod claude;
+mod compact;
+mod hook;
+mod listener;
+mod map;
+mod preview;
+mod setup;
+mod standalone;
+mod terminal;
+mod ui;
+mod watch;
+
+use std::{env, process::ExitCode};
+
+fn main() -> ExitCode {
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap_or("")).collect();
+    let (agent, editor) = match args.as_slice() {
+        ["--help" | "-h"] | [] => {
+            ui::help();
+            return ExitCode::SUCCESS;
+        }
+        [command, "--help" | "-h"] if ui::command_help(command) => {
+            return ExitCode::SUCCESS;
+        }
+        ["map", "diff", "--help" | "-h"] => {
+            ui::command_help("map diff");
+            return ExitCode::SUCCESS;
+        }
+        ["init"] => return setup::wizard::run(false),
+        ["init", "--all"] => return setup::wizard::run(true),
+        ["status"] => return setup::report(&["claude-code", "codex"], setup::Mode::Inspect),
+        [
+            "watch",
+            target @ ("terminal" | "vscode"),
+            state @ ("on" | "off"),
+        ] => {
+            let watch = match *target {
+                "terminal" => watch::Watch::Terminal,
+                _ => watch::Watch::VsCode,
+            };
+            if let Err(error) = watch.set(*state == "on").and_then(|()| watch.report()) {
+                ui::error(&format!("owlr watch: {error}"));
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        ["setup", "--agent", agent] => {
+            return setup::report(&[agent], setup::Mode::Install);
+        }
+        ["--version" | "-V"] => {
+            println!("owlr {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        [command @ ("read" | "preview"), file, rest @ ..] => {
+            if let Err(error) = preview::run(*command == "read", file, rest) {
+                eprintln!("owlr {command}: {error}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        #[cfg(windows)]
+        ["_terminal-host", shell, agent, program] => {
+            return standalone::host(shell, agent, program);
+        }
+        #[cfg(windows)]
+        ["_terminal-done", code] => return standalone::done(code),
+        #[cfg(windows)]
+        ["_terminal-wait"] => return standalone::wait(),
+        ["run", rest @ ..] => match terminal::run(rest) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("owlr run: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        ["map", rest @ ..] => {
+            if let Err(error) = map::run(rest) {
+                eprintln!("owlr map: {error}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        ["selection"] => {
+            if let Err(error) = listener::selection() {
+                eprintln!("owlr selection: {error}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        ["antigravity", root] => {
+            if let Err(error) = antigravity::run(std::path::Path::new(root)) {
+                eprintln!("owlr antigravity: {error}");
+                return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        ["listen"] => {
+            return match listener::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("owlr listen: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        ["hook"] => (None, false),
+        ["hook", "--editor"] => (None, true),
+        ["hook", "--agent", agent @ ("claude-code" | "codex")] => (Some(*agent), false),
+        [
+            "hook",
+            "--agent",
+            agent @ ("claude-code" | "codex"),
+            "--editor",
+        ] => (Some(*agent), true),
+        _ => {
+            ui::error("Unknown command or invalid arguments. Run owlr --help for usage.");
+            return ExitCode::from(2);
+        }
+    };
+
+    let port = env::var("OWLR_PORT").ok().and_then(|s| s.parse().ok());
+    if (editor || port.is_some()) && watch::Watch::VsCode.enabled().unwrap_or(false) {
+        hook::forward(if editor { None } else { port }, agent);
+    }
+    ExitCode::SUCCESS
+}

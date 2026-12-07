@@ -1,0 +1,406 @@
+<p align="center">
+  <img src="docs/logo/owlr.svg" width="112" alt="owlr logo: an owl with one orange eye for Claude Code and one blue eye for Codex">
+</p>
+
+<h1 align="center">owlr</h1>
+
+**Watch your coding agent work.** owlr follows Claude Code and Codex live in
+VS Code: every file the agent edits opens and is replayed as it changes, and
+every prompt becomes one group of changes you can review later.
+
+<p align="center">
+  <img src="docs/demo.gif" width="100%"
+       alt="Claude Code edits two React components, one prompt each, while owlr replays every edit live in VS Code">
+</p>
+
+## What you get
+
+- **Live replay.** Each edit is replayed in VS Code with a caret tagged with
+  the agent's name: orange for Claude Code, blue for Codex. Pause it, speed it
+  up or skip to the result.
+- **One prompt, one group.** The **Owlr AI** view files every change under its
+  session and prompt, then links each group to the commit that contains it.
+- **Agent commands you can see.** `owlr run` executes the agent's shell
+  commands in a visible terminal tab, in VS Code or in Windows Terminal when
+  the editor is closed, and returns the exit code to the agent.
+- **Local only.** Agent hooks talk to the editor over `127.0.0.1`,
+  authenticated with HMAC. owlr makes no outside network requests.
+
+Works with **Claude Code**, **Codex** (CLI and Desktop) and **VS Code**, plus
+file previews and edit playback in **Antigravity Desktop**. The standalone
+terminal needs Windows and Windows Terminal.
+
+## Quick start
+
+Install Git, a current stable Rust toolchain with Cargo, Node.js 22 or later
+with npm, and VS Code with the `code` command on your PATH. You also need
+Claude Code or Codex. On Windows, building the CLI requires the MSVC C++
+build tools and the Windows SDK.
+
+Clone the repository and build the CLI and the VS Code extension from source:
+
+```powershell
+git clone https://github.com/JJordan0C/owlr-ai.git
+cd owlr-ai
+cargo install --locked --path .
+cd vscode
+npm ci
+npx --yes @vscode/vsce@4.1.1 package --no-dependencies --out owlr.vsix
+code --install-extension ./owlr.vsix
+cd ..
+owlr init
+```
+
+<p align="center">
+  <img src="docs/init.gif" width="720"
+       alt="owlr init finds Claude Code and Codex, then installs the global hooks and the owlr-ai skill for both">
+</p>
+
+Select your agents in the setup prompt. For Codex, review the hooks in
+`/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
+click the Owlr eye in the status bar and choose **Auto**. Start a new agent
+session in that folder and ask for an edit. Run `owlr status` there to check
+the bridge connection and both watch settings.
+
+## What's in the repository
+
+- **`owlr`**: a small Rust binary (`src/`) that agent hooks invoke and that the
+  editor runs as a listener. It also hosts standalone terminal sessions.
+- **Owlr AI**: a VS Code extension (`vscode/`) that replays the edits
+  and groups them per prompt.
+
+## How the two halves talk
+
+```
+agent hook ──▶ owlr hook ──▶ TCP (127.0.0.1) ──▶ owlr listen ──▶ stdout ──▶ extension
+```
+
+1. The extension spawns `owlr listen` once per workspace folder. The listener
+   binds an ephemeral loopback port and writes `{port, key}` to
+   `~/.owlr/listeners/<sha256 of the folder>.json`.
+2. A user hook installed by `owlr init` runs
+   `owlr hook --agent <name> --editor`. It reads the tool event from stdin,
+   normalises it, walks up from `cwd` to find the registry entry of an ancestor
+   folder, and connects. Claude Code sends no turn id, so for edits the hook
+   takes the `promptId` of the last row of the session transcript instead.
+3. Both sides prove they hold the key with an HMAC-SHA256 challenge/response
+   (`listener.rs`), so another local process cannot inject events.
+4. The listener writes each accepted frame as one JSON line on its stdout; the
+   extension reads those lines.
+
+The channel is bidirectional. `owlr selection` sends
+`{"kind":"selectionRequest"}`, the listener asks the editor over its stdin/stdout
+pipe, and the reply (active file + selected ranges) comes back on the socket.
+
+`owlr run 'cargo test'` uses the VS Code terminal when the workspace listener
+is available. On Windows it opens Windows Terminal when there is no listener.
+**Codex PowerShell** has a blue
+tab icon and **Claude Code PowerShell** an orange one. Each tab starts in the
+workspace root and retains its own shell state. The CLI detects the calling
+agent from its environment. Pass `--agent codex` or `--agent claude-code` to
+choose explicitly. A regular shell uses **Agent PowerShell**.
+
+The terminal uses VS Code shell integration. Its prompt reports a failed native
+program's PowerShell `$LASTEXITCODE` in the command completion event. For example,
+`owlr run --agent codex 'cmd.exe /d /c exit 7'` returns 7 to the caller on
+Windows. A successful command returns 0. Press Ctrl+C in the tab to interrupt.
+
+### Install the CLI on Windows
+
+Run `OWLR-Setup-<version>-windows-x64.exe` once for your Windows account.
+The installer places `owlr.exe` in `%USERPROFILE%\.cargo\bin` (or
+`%CARGO_HOME%\bin`) and adds that directory to your user PATH. Open a new
+terminal in any folder and run `owlr --version`. The installer includes the CLI
+and works without Rust. Pass `/quiet` for unattended installation.
+
+To build the installer from source on Windows, run
+`./installer/build-windows.ps1`. The resulting executable is in `target/`.
+
+To prepare a clean recording, run `pwsh -File ./installer/remove-windows.ps1`
+from this directory to preview the installed CLI, packaged skills and global
+OWLR hook entries. Close VS Code and OWLR terminals, then add `-Apply` to
+remove the listed items. The script saves the original settings next to each
+edited JSON file and keeps unrelated hooks, customized skills and the shared
+Cargo bin directory.
+
+### Agent preferences
+
+Use the CLI to pause or resume either watch for your user account, across
+all workspaces. Both are enabled by default.
+
+```powershell
+owlr watch terminal off
+owlr watch vscode off
+owlr status
+owlr watch terminal on
+owlr watch vscode on
+```
+
+With terminal watch off, `owlr run` executes each command in a fresh local
+shell in the caller's directory. It streams output directly and returns the
+exit code. Shell variables and directory changes last for that command.
+With VS Code watch off, the extension pauses previews, replay and automatic
+change recording in open windows. Existing groups remain available. Turning
+the watch back on resumes the workspace's selected Follow mode. The terminal
+and selection bridge remain available independently. `owlr status` shows
+the two user settings and the current workspace's bridge connection.
+
+Run `owlr init` in a terminal. It looks for Claude Code and Codex before
+showing the results. For a missing agent, enter its executable or bin folder,
+or press Enter to skip it. Use ↑/↓ to move, Space to toggle an agent or
+**All detected agents**, and Enter to confirm. Esc cancels the selection.
+For unattended setup use `owlr init --all` to select all detected agents.
+Open a new session in each selected agent. Setup installs the `owlr-ai` skill and merges OWLR's
+edit and session hooks into the user configuration for each agent:
+`~/.claude/settings.json` and `~/.codex/hooks.json`. The CLI respects
+`CLAUDE_CONFIG_DIR` and `CODEX_HOME`. In Codex, review the new hooks using
+`/hooks` or **Settings > Hooks**. To configure only one agent, run
+`owlr setup --agent claude-code` or `owlr setup --agent codex`.
+Run `owlr status` in a project to check the VS Code connection, user hook
+configuration and installed skill for both agents. When upgrading, `init`
+migrates an unmodified `owlr-workspace` skill and keeps customized copies.
+Use `owlr --help` for the command guide or `owlr <command> --help` for syntax.
+The installed skill asks which editor you use, whether to prefer its integrated
+terminal or Windows Terminal, and whether to select the shell automatically.
+Agents using the skill share your answers in `~/.owlr/preferences.json`.
+Ask the agent to change a default at any time. A one-off terminal request
+applies to that command. VS Code supports file previews and the integrated
+terminal. Antigravity Desktop supports file previews and edit playback in a
+local MCP App. Windows Terminal works independently of the editor.
+
+### Antigravity Desktop
+
+In Plugins / Customizations, open the MCP server configuration and add an entry
+to the existing `mcpServers` object. Set the executable and workspace to
+absolute paths on your machine:
+
+```json
+"last-ai-changes": {
+  "command": "C:\\Users\\you\\.cargo\\bin\\owlr.exe",
+  "args": ["antigravity", "C:\\projects\\your-project"]
+}
+```
+
+Open **Last AI Changes** in the Antigravity Desktop sidebar and leave it
+visible while the agent works. If the panel is missing, open **Plugins →
+Installed → MCP Servers** and check the status of `last-ai-changes`. An
+“Access is denied” message at this step means the app could not start the
+configured executable. Check its path and the matching Windows security event.
+
+Select Antigravity Desktop in the agent skill, or set
+`OWLR_EDITOR=antigravity` for a single CLI invocation.
+`owlr read` opens the text and highlights the requested lines. `owlr preview`
+captures the current file before an edit. On the next change the panel replays
+the difference with an agent-colored caret, speed control, pause, and skip.
+The read-only panel supports UTF-8 files up to 256 KiB within its configured
+workspace. The native app and its existing VS Code integration can run together.
+
+### Standalone Windows Terminal
+
+Install Windows Terminal and make sure `wt.exe` is on PATH. The CLI opens a
+named window for the project and reuses a tab for each agent and shell. The tab
+shows the command and its full output live. Commands share a working directory,
+variables and environment within that tab. Type a line in an idle tab to run it
+in the same session. Codex tabs are blue and Claude Code tabs are orange.
+
+```powershell
+owlr run --standalone 'cargo test'
+owlr run --agent codex --shell pwsh '$PSVersionTable.PSVersion'
+owlr run --agent claude-code --shell powershell '$PSVersionTable.PSVersion'
+owlr run --shell cmd 'echo ready & exit /b 7'
+```
+
+`--shell` selects a standalone tab even when VS Code is open. The default is
+PowerShell 7 (`pwsh`) when available, then Windows PowerShell 5.1
+(`powershell`). An unquoted batch filename ending in `.cmd` or `.bat` at the
+start of a command selects cmd. Use `--shell cmd` for cmd built-ins or batch
+paths containing spaces. A busy tab reports an error to a second caller.
+The CLI returns the shell's exit code. The standalone host captures stdout
+and stderr together. Programs that require a full-screen interactive console
+may behave differently with their output redirected.
+
+### Optional RTK output filtering
+
+We recommend RTK (Rust Token Killer) for agents to reduce token usage.
+When it is on PATH, invoke the CLI as `rtk proxy owlr`, for example
+`rtk proxy owlr run --standalone 'cargo test'`. The proxy preserves the
+CLI's exit code. The CLI sends a copy of recognized command output, such as
+`cargo test` or `git diff`, through `rtk pipe` after completion. The visible
+tab always shows the original command and output. Both terminal backends use
+the same filter, and the command runs once.
+
+Without RTK, invoke `owlr` directly. It streams the full output. Unrecognized
+commands, compound commands and output over 1 MiB also pass through in full.
+If filtering fails or yields no shorter result, the CLI returns the captured
+output. Pass `--raw` for an immediate, unfiltered stream, including when
+another program consumes the output.
+
+### Commands
+
+| Command | Purpose |
+| --- | --- |
+| `owlr watch terminal\|vscode on\|off` | Set either watch for the current user. |
+| `owlr status` | Show watch settings, the workspace connection and agent setup. |
+| `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
+| `owlr hook [--agent claude-code\|codex] [--editor]` | Forward one tool event read from stdin. |
+| `owlr read FILE [FIRST LAST]` | Print numbered lines **and** open/highlight them in the editor. |
+| `owlr preview FILE [FIRST LAST]` | Show a file in the editor before an edit touches it. |
+| `owlr selection` | Print the current VS Code selection as JSON. |
+| `owlr run [--agent codex\|claude-code] [--standalone] [--shell pwsh\|powershell\|cmd] [--raw] 'COMMAND'` | Execute a command in the agent tab, or locally when terminal watch is off, and return its exit code. |
+| `owlr map [ROOT] [--format json\|mermaid] [--view all\|architecture\|data\|pages] [--out FILE]` | Print the project structure: modules, database, pages, routes. |
+| `owlr map diff OLD.json NEW.json [--format text\|json]` | Compare two structure snapshots. |
+
+### Project map
+
+`owlr map` builds a structural view of a project without any AI: the modules
+and their dependencies, the database schema, the pages and the links between
+them, the HTTP routes and the client calls that reach them. Each snapshot is
+deterministic, so `owlr map diff` reports what a change did to the structure,
+for example a new table, a renamed column, a removed route or a page that now
+queries the database directly.
+
+```powershell
+owlr map --out before.json
+# … the agent works …
+owlr map --out after.json
+owlr map diff before.json after.json
+owlr map --format mermaid > MAP.md
+```
+
+| Source | What it provides |
+| --- | --- |
+| codegraph (`.codegraph/codegraph.db`, read-only) | Routes and their handlers. Files changed since the last index are detected by hash and read by owlr's scanners instead. |
+| `schema.prisma` | Tables, columns, enums and relations. |
+| SQL migrations (`migrations/`, `schema.sql`) | The schema when there is no Prisma, and column renames as evidence for diffs. |
+| Next.js `app/` and `pages/` | Pages, layouts and the links between them (`href`, `router.push`, `redirect`). |
+| NestJS controllers, Next.js route handlers | Routes, when no index covers the file. |
+| `fetch` calls | Client requests, matched to routes. |
+
+A module is a package plus the first folder below it (`src/` skipped), such
+as `api/cart`. The findings so far are `layer-violation` (a package that
+serves pages imports a database client) and `orphan-page` (no link leads to
+the page). graphify and codebase-memory are not read yet.
+
+In VS Code, each change group in **Owlr AI** gets a **Structure** node with
+what its prompt did to the project, for example `+1 page, new layer-violation`.
+A group with a new high-severity finding shows a warning icon. The extension
+takes a snapshot when the folder opens and another once an agent's edits have
+been quiet for two seconds, then compares the group's first and last
+snapshots. `owlr map` runs in the editor, never in the agent: the hook prints
+nothing and no snapshot enters the agent's context, so it costs no tokens.
+When two agents edit at the same time their changes cannot be told apart, and
+the node says so. A file saved by the user moves the baseline, so the next
+group is not blamed for it. Snapshots live in the extension's workspace
+storage, one file per distinct structure, and are deleted with their groups.
+Turn it off with `owlr.structureSnapshots`. An `owlr` build without `map`
+disables it with a note in the Owlr AI output channel.
+
+**Owlr AI: Show Project Map** (the hierarchy icon in the Owlr AI view) opens
+the map in a panel with four views: **Architecture** (modules grouped by
+package, the database, HTTP calls between packages), **Data** (tables,
+columns, relations and enums), **Pages** (the links between pages, the
+layout navigation, pages nothing links to) and **API** (routes with the
+client modules that call them, and routes no client calls). Pick a prompt in
+the selector to see what it changed: added in green, changed in yellow,
+removed in red and dashed, kept in place so the layout does not shift. While
+an agent edits a file, the module, page, routes or table that contain it
+pulse in the agent's color. Click a node to open its file; drag to pan,
+scroll to zoom. The layout is computed by the extension (`map-layout.ts`) and
+is deterministic, the webview only draws it.
+
+`tests/map.rs` checks the output against the hand-written ground truth of
+the map lab (`../owlr-map-lab`, or `OWLR_MAP_LAB`) and is skipped without it.
+
+## Inside the extension (`vscode/src/`)
+
+| File | Role |
+| --- | --- |
+| `extension.ts` | Activation, listener process, event routing, decorations, the `reveal` pipeline. |
+| `follow.ts` | What to follow: bounded activity per session and subagent, the Auto lock and the status count. Pure, unit-tested. |
+| `patch.ts` | Turns Claude `structuredPatch`, Codex `*** Begin Patch` and Codex Desktop unified diffs into `FileChange` → `LineEdit[]`, resolved against the file on disk. |
+| `replay.ts` | Reconstructs the *pre-edit* text from the final text plus the edits, then yields it back character by character; deleted whole lines are selected, then removed at once. Pure, fully unit-tested. |
+| `playback.ts` | Drives the replay in a read-only virtual document (`owlr-playback:` scheme), with a caret tagged with the agent name and the speed/pause/skip status-bar buttons. |
+| `groups.ts` | The **Owlr AI** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser and *Collect Open Tabs*. |
+| `map-layout.ts` | Positions the map views from one snapshot, or the union of two with each element marked added, changed, removed or same. Pure and deterministic, unit-tested. |
+| `map-panel.ts` | The **Owlr Map** webview panel: view, prompt and folder selection, live activity. `media/map.js` draws the scene as SVG. |
+| `structure.ts` | Structure snapshots around agent edits (`owlr map`, debounced, one at a time) and the per-group structural diff shown under **Structure**. Pure scheduling logic, unit-tested with a fake runner. |
+| `group-git.ts` | Records a per-file snapshot (repo, path, HEAD, sha256) and later looks for the commit whose contents match the whole group — that is where the `(a1b2c3d4)` badge on a group comes from. |
+| `desktop.ts` | Codex **Desktop** has no hooks process, so changes are discovered by watching the filesystem and querying the Codex app server for the completed turn, which also supplies the prompt used as the group title. |
+| `codex-client.ts` | Minimal JSON-lines client for `codex app-server --stdio`. |
+| `selection.ts` | Validates and serialises the active editor selection. |
+
+### Reveal pipeline
+
+When you open a trusted local folder in VS Code, the OWLR eye appears in the
+status bar. Follow starts **Off** in a new workspace. Click the eye to choose
+who to follow. Reopening the workspace restores your choice, including **Off**.
+
+- **Auto** follows one active agent at a time and switches to another only
+  after the followed one has been quiet for 10 s or has finished.
+- **All agents**, **Claude Code**, **Codex** or **Off**.
+- A **session**, subagents included, labelled with its title, the last file
+  it touched and when.
+- When a session has subagents, its **main thread** or **one subagent** alone,
+  labelled with the subagent type and its task (for example
+  `Explore · Find the parser`).
+
+The status bar names what is followed and adds `+N` when N other agents are
+active but hidden. Its tooltip lists them. While following is off it shows how
+many agents are active. Recent sessions are kept for a day across window
+reloads. An unattributed preview appears only under **All agents**, or under
+**Auto** while no agent holds it.
+
+Claude Code subagents run under their parent's session id. Their tool hooks
+carry `agent_id` and `agent_type`, which `owlr hook` forwards with the task
+description that Claude Code records in
+`<session>/subagents/agent-<id>.meta.json`. A subagent's `owlr read` or
+`owlr preview` finds its subagent by looking for the still unanswered call in
+the transcripts written in the last two minutes, reading only their last
+512 KiB.
+
+Codex identifies each spawned agent by its thread ID. The extension combines
+the hook's session and agent IDs with the same IDs from Desktop thread metadata
+and shell previews (`CODEX_SESSION_ID` and `CODEX_THREAD_ID`). Desktop file
+changes are attributed to the thread that recorded the edit. For tool hooks
+without an agent ID, Owlr matches a known turn or verifies the transcript path
+against the App Server. An unresolved event is visible when following the
+whole session, the provider or all agents.
+
+The user hooks cover new folders automatically. In projects with legacy
+project-level Codex hooks, registering the same command at both scopes can
+deliver an event twice. Keep one registration for each OWLR event.
+
+Select code, right-click, and choose **Send to…**. Pick the client containing
+your open chat. An active Codex or Claude Code VS Code integration can attach
+a saved selection directly. For a CLI, desktop app, unsaved edits, or multiple
+selections, the picker offers to copy the text with its file and exact ranges.
+Paste it into your existing conversation. A detected integrated CLI terminal
+can also be focused. The command never submits a prompt.
+
+`receiveHook` → agent-specific parse → `reveal()`, which waits for the open
+document to match what is on disk, resolves the changed line ranges, records the
+group, plays the typing animation, then highlights the final ranges. Everything
+is skipped while *follow* is off, while the user typed in the last 1.2 s, or when
+the document is dirty — the extension never writes to a file.
+
+## Development
+
+```bash
+cargo test && cargo clippy --all-targets   # Rust core (tests/map.rs needs ../owlr-map-lab)
+cd vscode && npm install && npm test       # builds with tsc, then node --test
+```
+
+The extension runs `owlr` from `~/.cargo/bin` (or `$CARGO_HOME/bin`), else the
+copy bundled in its Windows package, else `PATH`. Hooks always point at the
+`~/.cargo/bin` copy, which stays put across extension updates.
+
+### Marketplace packages
+
+```powershell
+vscode/scripts/package.ps1 -Repo owner/name      # writes vscode/dist/owlr-<version>-win32-x64.vsix and owlr-<version>.vsix
+```
+
+The `win32-x64` package bundles the CLI and the Windows installer:
+**Owlr AI: Set Up Agents** installs the CLI into `~/.cargo/bin`, adds it to the
+user `PATH` and runs `owlr init`. The universal package has no binaries and is
+what macOS and Linux receive.

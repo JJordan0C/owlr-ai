@@ -1,0 +1,98 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+fn owlr(home: &Path, cwd: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_owlr"))
+        .args(args)
+        .current_dir(cwd)
+        .env("USERPROFILE", home)
+        .env("HOME", home)
+        .env("CODEX_HOME", home.join(".codex"))
+        .env("CLAUDE_CONFIG_DIR", home.join(".claude"))
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn independent_user_switches_apply_in_another_workspace() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let status = |terminal: &str, vscode: &str| {
+        let output = owlr(home, &project, &["status"]);
+        assert!(output.status.success());
+        let text = String::from_utf8_lossy(&output.stdout);
+        for (label, state) in [("Terminal watch", terminal), ("VS Code watch", vscode)] {
+            assert!(
+                text.lines().any(|line| line
+                    .trim()
+                    .strip_prefix(label)
+                    .is_some_and(|s| s.trim() == state)),
+                "{text}"
+            );
+        }
+        assert!(text.contains("VS Code bridge"));
+    };
+    status("On", "On");
+    let switch =
+        |target, state| assert!(owlr(home, home, &["watch", target, state]).status.success());
+    switch("vscode", "off");
+    status("On", "Off");
+    switch("terminal", "off");
+    switch("terminal", "off");
+    status("Off", "Off");
+    switch("vscode", "on");
+    status("Off", "On");
+    #[cfg(windows)]
+    let args = [
+        "run",
+        "--standalone",
+        "--shell",
+        "cmd",
+        "echo local-output & exit /b 17",
+    ];
+    #[cfg(not(windows))]
+    let args = ["run", "--standalone", "echo local-output; exit 17"];
+    let output = owlr(home, &project, &args);
+    assert_eq!(output.status.code(), Some(17), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("local-output"));
+    #[cfg(windows)]
+    {
+        let output = owlr(
+            home,
+            &project,
+            &[
+                "run",
+                "--shell",
+                "powershell",
+                "Write-Output 'a b'; cmd /d /c exit 23",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(23), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("a b"));
+        let failed = owlr(
+            home,
+            &project,
+            &[
+                "run",
+                "--shell",
+                "powershell",
+                "cmd /d /c exit 17; Write-Error example",
+            ],
+        );
+        assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    }
+    switch("terminal", "on");
+    switch("terminal", "on");
+    assert!(
+        !owlr(home, home, &["watch", "terminal", "invalid"])
+            .status
+            .success()
+    );
+    status("On", "On");
+}

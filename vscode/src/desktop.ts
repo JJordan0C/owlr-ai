@@ -1,0 +1,169 @@
+import * as path from "node:path";
+import { existsSync } from "node:fs";
+import * as vscode from "vscode";
+import { CodexConnection } from "./codex-client";
+import { CodexThread } from "./codex-origin";
+import { desktopUpdate, FileChange } from "./patch";
+
+type DesktopItem = {
+    turnId: string;
+    item: { id: string; type: string; status: string; content?: { type: string; text?: string }[]; changes?: { path: string; kind: { type: string; move_path?: string }; diff: string }[] };
+    completedAtMs: number | null;
+};
+type Hook = { command?: string; enabled: boolean; trustStatus: string; sourcePath: string; eventName: string };
+const windowMs = 12000;
+
+function fileKey(file: string) {
+    const absolute = path.resolve(file);
+    return process.platform === "win32" ? path.toNamespacedPath(absolute).toLowerCase() : absolute;
+}
+
+export function followDesktop(folder: vscode.WorkspaceFolder, root: string, client: CodexConnection, following: () => boolean,
+    accept: (thread: CodexThread, file: string) => boolean, emit: (change: FileChange, thread: CodexThread, group: string, title?: string) => void,
+    warn: (message: string) => void, knownChildren: () => CodexThread[] = () => []): vscode.Disposable {
+    // File notifications only wake the reader. A completed Codex item supplies attribution and lines.
+    // Watching every file is only useful while the workspace has Codex hooks: a build
+    // writing thousands of files would otherwise wake this extension for nothing.
+    const hooksFile = path.join(root, ".codex/hooks.json");
+    const hooksWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, ".codex/hooks.json"), false, true, false);
+    let watcher: vscode.FileSystemWatcher | undefined;
+    function updateWatcher() {
+        if (disposed) return;
+        if (existsSync(hooksFile)) {
+            if (watcher) return;
+            watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"), false, false, true);
+            watcher.onDidChange(changed);
+            watcher.onDidCreate(changed);
+        } else {
+            watcher?.dispose();
+            watcher = undefined;
+            pending.clear();
+        }
+    }
+    const pending = new Map<string, number>();
+    const delivered = new Map<string, number>();
+    const started = Date.now();
+    let disposed = false;
+    let busy = false;
+    let timer: NodeJS.Timeout | undefined;
+    let lastWarning = "";
+    const titles = new Map<string, string | undefined>();
+
+    function schedule(delay: number) {
+        if (!timer && !busy && !disposed) timer = setTimeout(() => { timer = undefined; void poll(); }, delay);
+    }
+    function changed(uri: vscode.Uri) {
+        if (!following()) return;
+        if (/(^|[\\/])(\.git|node_modules|target)([\\/]|$)/.test(path.relative(root, uri.fsPath))) return;
+        pending.set(fileKey(uri.fsPath), Date.now());
+        schedule(250);
+    }
+    async function poll() {
+        busy = true;
+        try {
+            for (const [file, time] of pending) if (Date.now() - time > windowMs) pending.delete(file);
+            if (!following()) pending.clear();
+            if (!pending.size) return;
+            if (!existsSync(hooksFile)) { pending.clear(); return; }
+            const review = await client.request<{ data: { hooks: Hook[] }[] }>("hooks/list", { cwds: [root] });
+            const hookPath = fileKey(path.join(root, ".codex/hooks.json"));
+            const approved = review.data.some(row => row.hooks.some(h => h.enabled && h.trustStatus === "trusted"
+                && h.eventName === "postToolUse" && h.command === "owlr hook --agent codex --editor" && fileKey(h.sourcePath) === hookPath));
+            if (!approved) { pending.clear(); return; }
+            const observations = new Map(pending);
+            const earliest = Math.max(started, Math.min(...observations.values()) - 1500);
+            const threads: CodexThread[] = [];
+            let next: string | null = null;
+            do {
+                const page: { data: CodexThread[]; nextCursor: string | null } = await client.request("thread/list", {
+                    cwd: [...new Set([root, path.toNamespacedPath(root)])], limit: 32, sortKey: "updated_at", cursor: next,
+                    sourceKinds: ["cli", "vscode", "appServer", "subAgentThreadSpawn"], useStateDbOnly: true
+                });
+                threads.push(...page.data);
+                const oldest = page.data[page.data.length - 1]?.updatedAt;
+                next = oldest !== undefined && oldest >= Math.floor(earliest / 1000) ? page.nextCursor : null;
+            } while (next && !disposed && following());
+            const handled = new Map<string, number>();
+            const owners = new Map(threads.map(t => [t.id, t.originator]));
+            // Desktop can read a spawned thread by ID even while thread/list omits it.
+            for (const child of knownChildren()) {
+                if (!owners.has(child.id)) {
+                    threads.push(child);
+                    owners.set(child.id, child.originator);
+                }
+            }
+            for (const [id, at] of delivered) if (at < earliest) delivered.delete(id);
+            for (const thread of threads) {
+                if (disposed || !following()) return;
+                if (thread.originator !== "Codex Desktop") {
+                    if (!thread.parentThreadId) continue;
+                    const owner = thread.parentThreadId;
+                    if (!owners.has(owner)) {
+                        const result = await client.request<{ thread: CodexThread }>("thread/read", { threadId: owner }).catch(() => undefined);
+                        owners.set(owner, result?.thread.originator);
+                    }
+                    if (owners.get(owner) !== "Codex Desktop") continue;
+                }
+                let cursor: string | null = null;
+                do {
+                    const page: {data: DesktopItem[]; nextCursor: string | null} = await client.request("thread/items/list", {
+                        threadId: thread.id, sortDirection: "desc", limit: 16, cursor, deferOutput: {}
+                    });
+                    if (disposed || !following()) return;
+                    let pastWindow = false;
+                    for (const { item, turnId, completedAtMs } of page.data) {
+                        if (completedAtMs === null) continue;
+                        if (completedAtMs < earliest) { pastWindow = true; continue; }
+                        if (item.type !== "fileChange" || item.status !== "completed") continue;
+                        for (const c of item.changes ?? []) {
+                            if (c.kind.type === "delete") continue;
+                            const file = path.resolve(root, c.kind.move_path || c.path);
+                            const key = fileKey(file);
+                            const observed = observations.get(key);
+                            if (observed === undefined || completedAtMs < observed - 1500) continue;
+                            const id = JSON.stringify([thread.id, turnId, item.id, key]);
+                            if (delivered.has(id)) continue;
+                            handled.set(key, observed);
+                            delivered.set(id, completedAtMs);
+                            if (!accept(thread, file)) continue;
+                            const group = thread.id + "/" + turnId;
+                            if (!titles.has(group)) {
+                                const first = await client.request<{ data: DesktopItem[] }>("thread/items/list", {
+                                    threadId: thread.id, turnId, sortDirection: "asc", limit: 8, deferOutput: {}
+                                }).catch(() => undefined);
+                                const texts = first?.data.filter(row => row.item.type === "userMessage")
+                                    .flatMap(row => row.item.content ?? []).filter(c => c.type === "text")
+                                    .map(c => c.text?.trim()).map(text => {
+                                        // Desktop places attachment metadata before the actual request.
+                                        if (!text || !/^# Files (?:mentioned|pasted) by the user:/i.test(text)) return text;
+                                        return text.split(/^##? My request:\s*$/im)[1]?.trim();
+                                    });
+                                const title = texts?.filter(t => t && !/^(?:# AGENTS\.md|<environment_context>|<INSTRUCTIONS>)/i.test(t)).pop()
+                                    ?.split(/\r?\n|[.!?](?:\s|$)/, 1)[0].replace(/^ok(?:ay)?[,!]?\s+/i, "").trim();
+                                if (titles.size >= 100) titles.delete(titles.keys().next().value!);
+                                titles.set(group, title && title.length > 72 ? title.slice(0, 71) + "…" : title);
+                            }
+                            if (disposed || !following()) return;
+                            emit(c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff), thread, group, titles.get(group));
+                        }
+                    }
+                    cursor = pastWindow || !pending.size ? null : page.nextCursor;
+                } while (cursor && !disposed);
+            }
+            // A second session can edit the same file within the observation window.
+            for (const [file, observed] of handled) if (pending.get(file) === observed) pending.delete(file);
+            lastWarning = "";
+        } catch (e) {
+            if (!disposed && String(e) !== lastWarning) { lastWarning = String(e); warn(lastWarning); }
+        } finally {
+            busy = false;
+            if (pending.size) schedule(1000);
+        }
+    }
+    hooksWatcher.onDidCreate(updateWatcher);
+    hooksWatcher.onDidDelete(updateWatcher);
+    updateWatcher();
+    return { dispose() {
+        disposed = true; clearTimeout(timer); hooksWatcher.dispose(); watcher?.dispose(); pending.clear();
+    } };
+}

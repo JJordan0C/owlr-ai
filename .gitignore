@@ -1,0 +1,14 @@
+/target/
+/vscode/node_modules/
+/vscode/out/
+/vscode/*.vsix
+/vscode/dist/
+/vscode/bin/
+/.claude/
+/.codex/
+/.owlr/
+/.vscode/
+/.codegraph/
+.env
+.env.*
+!.env.example
