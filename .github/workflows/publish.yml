@@ -61,10 +61,15 @@ jobs:
           if-no-files-found: error
 
   publish:
+    name: Publish to ${{ matrix.registry }}
     needs: build
     if: github.event_name == 'push' && github.ref_type == 'tag'
+    strategy:
+      fail-fast: false
+      matrix:
+        registry: [vscode-marketplace, open-vsx]
     runs-on: ubuntu-latest
-    environment: vscode-marketplace
+    environment: ${{ matrix.registry }}
     permissions:
       id-token: write
     steps:
@@ -77,9 +82,18 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Publish both platforms with Trusted Publishing
+      - name: Publish to Visual Studio Marketplace
+        if: matrix.registry == 'vscode-marketplace'
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
           npx --yes @vscode/vsce@4.1.1 publish --oidc --skip-duplicate --packagePath \
+            "packages/owlr-${version}-win32-x64.vsix" "packages/owlr-${version}.vsix"
+
+      - name: Publish to Open VSX
+        if: matrix.registry == 'open-vsx'
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          npx --yes ovsx@1.4.0 publish --trusted-publishing --skip-duplicate --packagePath \
             "packages/owlr-${version}-win32-x64.vsix" "packages/owlr-${version}.vsix"

@@ -408,6 +408,8 @@ what macOS and Linux receive.
 To release a new version, update the extension version in `vscode/package.json`
 and its npm lockfile, then push a tag matching that version (for example,
 `v0.1.18`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
-extension tests, builds both VSIX files on Windows and publishes them to
-`JJordan0C.owlr` with Marketplace Trusted Publishing. Running the workflow
-manually builds and tests the packages without publishing them.
+extension tests and builds both VSIX files on Windows. Separate release jobs
+publish the same packages as `JJordan0C.owlr` on Visual Studio Marketplace
+and Open VSX using Trusted Publishing. Each registry trusts `publish.yml`
+with its own GitHub environment (`vscode-marketplace` or `open-vsx`).
+Running the workflow manually builds and tests the packages without publishing them.
