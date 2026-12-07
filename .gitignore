@@ -4,6 +4,8 @@
 /vscode/*.vsix
 /vscode/dist/
 /vscode/bin/
+# Local plans, launch drafts and working notes
+/docs/local/
 /.claude/
 /.codex/
 /.owlr/
