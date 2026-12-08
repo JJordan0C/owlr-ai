@@ -10,6 +10,7 @@ export interface FileChange {
     added: boolean;
     hunks: Hunk[];
     expectedText?: string;
+    before?: string;
 }
 
 export type Lines = [number, number]; // zero-based, inclusive

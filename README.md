@@ -27,7 +27,7 @@ every prompt becomes one group of changes you can review later.
   authenticated with HMAC. owlr makes no outside network requests.
 
 Works with **Claude Code**, **Codex** (CLI and Desktop) and **VS Code**, plus
-file previews and edit playback in **Antigravity Desktop**. The standalone
+Gemini edit tracking in **Antigravity Desktop** and replay in **Antigravity IDE**. The standalone
 terminal needs Windows and Windows Terminal.
 
 ## Quick start
@@ -191,35 +191,49 @@ terminal or Windows Terminal, and whether to select the shell automatically.
 Agents using the skill share your answers in `~/.owlr/preferences.json`.
 Ask the agent to change a default at any time. A one-off terminal request
 applies to that command. VS Code supports file previews and the integrated
-terminal. Antigravity Desktop supports file previews and edit playback in a
-local MCP App. Windows Terminal works independently of the editor.
+terminal. Antigravity Desktop lists changed files in a local MCP App. Windows Terminal works independently of the editor.
 
 ### Antigravity Desktop
 
 In Plugins / Customizations, open the MCP server configuration and add an entry
-to the existing `mcpServers` object. Set the executable and workspace to
-absolute paths on your machine:
+to the existing `mcpServers` object. Set the executable to its absolute path:
 
 ```json
-"last-ai-changes": {
+"owlr-ai": {
   "command": "C:\\Users\\you\\.cargo\\bin\\owlr.exe",
-  "args": ["antigravity", "C:\\projects\\your-project"]
+  "args": ["antigravity"]
 }
 ```
 
-Open **Last AI Changes** in the Antigravity Desktop sidebar and leave it
+Open **Last AI Changes** in the Antigravity Desktop sidebar. Use **Project**
+to follow one of the ten most recent local projects. The panel initially
+selects the most recent, using the project's last conversation time or its
+configuration file's modification time when it has no conversation history.
+An existing workspace argument still works as a fallback. Leave the panel
 visible while the agent works. If the panel is missing, open **Plugins →
-Installed → MCP Servers** and check the status of `last-ai-changes`. An
+Installed → MCP Servers** and check the status of `owlr-ai`. An
 “Access is denied” message at this step means the app could not start the
 configured executable. Check its path and the matching Windows security event.
 
 Select Antigravity Desktop in the agent skill, or set
 `OWLR_EDITOR=antigravity` for a single CLI invocation.
-`owlr read` opens the text and highlights the requested lines. `owlr preview`
-captures the current file before an edit. On the next change the panel replays
-the difference with an agent-colored caret, speed control, pause, and skip.
-The read-only panel supports UTF-8 files up to 256 KiB within its configured
-workspace. The native app and its existing VS Code integration can run together.
+Use the editor icons in a group header to open all its files in Antigravity IDE
+or VS Code. Expand the group to open individual files using the same icons on
+each row. Reads and pending edits stay out of the list.
+The panel also detects changes to UTF-8 files up to 256 KiB announced by `owlr preview`.
+
+To follow Gemini automatically, add the `owlr-ai` entry from
+[`antigravity-hooks.json`](docs/antigravity-hooks.json) to
+`~/.gemini/config/hooks.json`. Make sure Antigravity can find `owlr` on PATH.
+Select Gemini's project in **Last AI Changes**. Successful `edit_file` and
+`write_file` changes are grouped by conversation. A successful `read_file`
+opens an editor preview and highlights the requested lines when provided.
+To follow reads and typing, open the
+project in an IDE with the Owlr AI extension and select **All agents**, **Auto**
+or **Gemini** in the follow menu. A request from Antigravity Desktop prefers
+Antigravity IDE. Codex and Claude Code prefer VS Code. When only one IDE has
+the project open it receives the replay. Automatic replay never launches an IDE.
+Edits made through Gemini shell commands do not emit these hooks.
 
 ### Standalone Windows Terminal
 
@@ -269,6 +283,7 @@ another program consumes the output.
 | `owlr status` | Show watch settings, the workspace connection and agent setup. |
 | `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
 | `owlr hook [--agent claude-code\|codex] [--editor]` | Forward one tool event read from stdin. |
+| `owlr hook --agent antigravity` | Send a native Gemini file event to Last AI Changes. |
 | `owlr read FILE [FIRST LAST]` | Print numbered lines **and** open/highlight them in the editor. |
 | `owlr preview FILE [FIRST LAST]` | Show a file in the editor before an edit touches it. |
 | `owlr selection` | Print the current VS Code selection as JSON. |

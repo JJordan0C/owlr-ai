@@ -268,6 +268,47 @@ pub fn forward(port: Option<u16>, agent: Option<&str>) {
         Forward::Tool(event) => &event.cwd,
         Forward::Lifecycle(event) => &event.cwd,
     };
+    if port.is_none()
+        && let Forward::Tool(edit) = &event
+        && edit.phase == "finished"
+        && edit.error.is_none()
+        && edit.output.as_ref().and_then(|v| v["success"].as_bool()) != Some(false)
+    {
+        let group = format!(
+            "{}/{}",
+            edit.subagent.agent_id.as_ref().unwrap_or(&edit.session_id),
+            edit.turn_id.as_ref().unwrap_or(&edit.tool_use_id)
+        );
+        let record =
+            |file: &str| crate::antigravity::changed(Path::new(cwd), Path::new(file), &group, None);
+        match (agent, edit.tool.as_str()) {
+            (Some("claude-code"), "Edit" | "Write") => {
+                if let Some(path) = edit.input["file_path"].as_str() {
+                    record(path);
+                }
+            }
+            (Some("codex"), "apply_patch") => {
+                if let Some(patch) = edit.input["command"].as_str() {
+                    let mut lines = patch.lines().peekable();
+                    while let Some(line) = lines.next() {
+                        if let Some(path) = line
+                            .strip_prefix("*** Add File: ")
+                            .or_else(|| line.strip_prefix("*** Update File: "))
+                        {
+                            record(
+                                lines
+                                    .peek()
+                                    .and_then(|l| l.strip_prefix("*** Move to: "))
+                                    .unwrap_or(path)
+                                    .trim(),
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let connection = match port {
         Some(port) => {
             TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), IO_TIMEOUT)

@@ -1,4 +1,4 @@
-export type Provider = "codex" | "claude-code";
+export type Provider = "codex" | "claude-code" | "gemini";
 /** The thread a session started with, as opposed to one of its subagents. */
 export const MAIN = "main";
 /**
@@ -7,7 +7,7 @@ export const MAIN = "main";
  */
 export type FollowTarget = "all" | "off" | "auto" | { agent: Provider; session?: string; subagent?: string };
 export type Origin = { agent?: Provider; session?: string; subagent?: string; sessionOnly?: boolean };
-export const names = { codex: "Codex", "claude-code": "Claude Code" };
+export const names = { codex: "Codex", "claude-code": "Claude Code", gemini: "Gemini" };
 
 export type Activity = {
     agent: Provider; session: string; subagent: string;
@@ -62,7 +62,7 @@ export class Tracker {
     constructor(public target: FollowTarget, saved: unknown = [], now = Date.now()) {
         if (!Array.isArray(saved)) return;
         const text = (value: unknown) => typeof value === "string" ? value : undefined;
-        const rows = saved.filter(row => row && (row.agent === "codex" || row.agent === "claude-code")
+        const rows = saved.filter(row => row && (row.agent === "codex" || row.agent === "claude-code" || row.agent === "gemini")
             && typeof row.session === "string" && typeof row.subagent === "string"
             && typeof row.seen === "number" && now - row.seen < SAVED_MS);
         for (const row of rows.slice(-SAVED_ENTRIES)) {

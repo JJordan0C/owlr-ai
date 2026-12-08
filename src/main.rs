@@ -89,10 +89,30 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        ["antigravity", root] => {
-            if let Err(error) = antigravity::run(std::path::Path::new(root)) {
+        ["antigravity"] | ["antigravity", _] => {
+            if let Err(error) = antigravity::run(args.get(1).map(std::path::Path::new)) {
                 eprintln!("owlr antigravity: {error}");
                 return ExitCode::FAILURE;
+            }
+            return ExitCode::SUCCESS;
+        }
+        [
+            "_desktop-edit",
+            ide @ ("vscode" | "antigravity-ide"),
+            file,
+            group,
+            title,
+        ] => {
+            if let Ok(root) = env::current_dir().and_then(|p| p.canonicalize()) {
+                let owner = if listener::Editor::VsCode.connect(&root).is_ok() {
+                    "vscode"
+                } else {
+                    "antigravity-ide"
+                };
+                if owner == *ide {
+                    antigravity::changed(&root, std::path::Path::new(file), group, Some(title));
+                    println!("selected");
+                }
             }
             return ExitCode::SUCCESS;
         }
@@ -104,6 +124,10 @@ fn main() -> ExitCode {
                     ExitCode::FAILURE
                 }
             };
+        }
+        ["hook", "--agent", "antigravity"] => {
+            antigravity::gemini::hook();
+            return ExitCode::SUCCESS;
         }
         ["hook"] => (None, false),
         ["hook", "--editor"] => (None, true),

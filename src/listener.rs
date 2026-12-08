@@ -75,11 +75,32 @@ fn handshake(stream: &mut TcpStream, key: &[u8; 32]) -> io::Result<()> {
     stream.write_all(&signature(key, b'C', &challenge).finalize().into_bytes())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Editor {
+    VsCode,
+    Antigravity,
+}
+
+impl Editor {
+    fn endpoint(self, root: &Path) -> io::Result<PathBuf> {
+        let dir = registry()?;
+        Ok(match self {
+            Self::VsCode => entry(&dir, root),
+            Self::Antigravity => entry(&dir.join("antigravity-ide"), root),
+        })
+    }
+
+    pub fn connect(self, root: &Path) -> io::Result<TcpStream> {
+        connect_at(&self.endpoint(root)?)
+    }
+}
+
 pub fn connect(cwd: &Path) -> io::Result<TcpStream> {
-    let dir = registry()?;
     for root in cwd.canonicalize()?.ancestors() {
-        if let Ok(stream) = connect_at(&entry(&dir, root)) {
-            return Ok(stream);
+        for editor in [Editor::VsCode, Editor::Antigravity] {
+            if let Ok(stream) = editor.connect(root) {
+                return Ok(stream);
+            }
         }
     }
     Err(io::Error::new(
@@ -176,7 +197,14 @@ pub(crate) fn register(path: PathBuf) -> io::Result<Registered> {
 }
 
 pub fn run() -> io::Result<()> {
-    let server = register(entry(&registry()?, &env::current_dir()?.canonicalize()?))?;
+    let root = env::current_dir()?.canonicalize()?;
+    let editor = if env::var("OWLR_LISTENER_IDE").as_deref() == Ok("antigravity-ide") {
+        Editor::Antigravity
+    } else {
+        Editor::VsCode
+    };
+    let server = register(editor.endpoint(&root)?)?;
+    let mut gemini = crate::antigravity::gemini::EditorSnapshots::new(root);
     let address = server.socket.local_addr()?;
     let stopping = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&stopping);
@@ -208,6 +236,17 @@ pub fn run() -> io::Result<()> {
                 break;
             }
             if let Ok(frame) = receive(&mut stream, &server.key) {
+                if let Some(event) = frame.strip_prefix(crate::antigravity::gemini::PREFIX) {
+                    if let Ok(replay) = gemini.receive(event) {
+                        if let Some(replay) = replay {
+                            serde_json::to_writer(&mut output, &replay)?;
+                            output.write_all(b"\n")?;
+                            output.flush()?;
+                        }
+                        let _ = stream.write_all(b"ok\n");
+                    }
+                    continue;
+                }
                 if let Some(command) = frame.strip_prefix(crate::terminal::PREFIX) {
                     request += 1;
                     // A client that closed its socket must not stop the workspace listener.

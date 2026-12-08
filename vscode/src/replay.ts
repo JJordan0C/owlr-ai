@@ -42,6 +42,19 @@ function trimShared({ at, old, next }: Replacement): Replacement {
     let front = 0, back = 0;
     while (front < a.length && front < b.length && a[front] === b[front]) { at += a[front].length; front++; }
     while (back < a.length - front && back < b.length - front && a[a.length - back - 1] === b[b.length - back - 1]) back++;
+    // A snapshot can share indentation or a word with the line after a
+    // whole-line insertion. Keep that prefix on the original line.
+    const appendLine = front === a.length && b[front] === "\n";
+    if (front + back === a.length && front && a[front - 1] !== "\n" && !appendLine) {
+        const start = a.lastIndexOf("\n", front - 1) + 1;
+        const end = start + b.length - a.length;
+        const prefix = a.slice(start, front).join("");
+        if (b[end - 1] === "\n" && b.slice(end, end + front - start).join("") === prefix) {
+            at -= prefix.length;
+            back += front - start;
+            front = start;
+        }
+    }
     return { at, old: a.slice(front, a.length - back).join(""), next: b.slice(front, b.length - back).join("") };
 }
 

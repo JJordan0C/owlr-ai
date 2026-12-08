@@ -82,7 +82,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command(
                 "antigravity",
                 "Start the Antigravity workspace server",
-                "antigravity WORKSPACE",
+                "antigravity [WORKSPACE]",
             ),
         ],
     ),
@@ -143,7 +143,10 @@ pub fn command_help(name: &str) -> bool {
             "Use the arrow keys and Space to select agents. --all sets up every detected agent without a prompt.",
         ),
         "read" | "preview" => note("Line numbers start at 1. Both ends of the range are included."),
-        "hook" => note("Use --editor for this workspace, or set OWLR_PORT for a local listener."),
+        "hook" => {
+            note("Use --editor for this workspace, or set OWLR_PORT for a local listener.");
+            note("Use owlr hook --agent antigravity for Gemini events in Last AI Changes.");
+        }
         "run" => note("--raw streams the original output. Quote the command as one argument."),
         "map" => {
             note("ROOT defaults to the current folder. Use owlr map diff to compare snapshots.")

@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { groupCommit, Snapshot } from "./group-git";
 import { StructureChange } from "./structure";
 
-export type Agent = "Claude Code" | "Codex" | "Codex Desktop";
+export type Agent = "Claude Code" | "Codex" | "Codex Desktop" | "Gemini";
 type Entry = { uri: string; line: number; snapshot?: Snapshot };
 type Group = { id: string; title: string; custom?: boolean; files: Entry[]; commit?: string; agent?: Agent; structure?: StructureChange };
 type StructureNode = { kind: "structure"; group: Group };

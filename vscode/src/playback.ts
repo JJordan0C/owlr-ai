@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { Replay } from "./replay";
 
 const scheme = "owlr-playback";
-export type PlaybackAgent = "Codex" | "Claude Code";
+export type PlaybackAgent = "Codex" | "Claude Code" | "Gemini";
 
 // VS Code has no overlay API for editors. It copies `textDecoration` into the
 // ::before/::after rule unescaped, so the declarations after "none" take the
@@ -33,7 +33,7 @@ function agentCursor(name: string, color: string, below: boolean) {
     });
 }
 
-const agentColors: Record<PlaybackAgent, string> = { Codex: "#1f6feb", "Claude Code": "#c15f3c" };
+const agentColors: Record<PlaybackAgent, string> = { Codex: "#1f6feb", "Claude Code": "#c15f3c", Gemini: "#5377cc" };
 
 interface Session {
     editor: vscode.TextEditor;

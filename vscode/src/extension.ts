@@ -285,6 +285,15 @@ export function activate(context: vscode.ExtensionContext) {
             log.info("Preview", event.reason, path.relative(root, doc.uri.fsPath), span && span[0] <= end ? `${span[0]}-${end}` : "");
             return;
         }
+        if (event.kind === "snapshotEdit" && event.agent === "gemini" && origin.session
+            && typeof event.path === "string" && path.isAbsolute(event.path)
+            && typeof event.before === "string" && typeof event.text === "string") {
+            await reveal(canReveal, receivedAt, root, root, [{
+                path: event.path, hunks: [], added: false,
+                expectedText: event.text.replace(/^\uFEFF/, ""), before: event.before.replace(/^\uFEFF/, "")
+            }], "Gemini", origin, "gemini/" + origin.session);
+            return;
+        }
         if (event.version !== 1 || event.phase !== "finished" || event.error || event.output?.success === false
             || typeof event.cwd !== "string") return;
         const claude = event.agent === "claude-code";
@@ -308,6 +317,7 @@ export function activate(context: vscode.ExtensionContext) {
             mark("auto", { label: "$(sparkle) Auto", description: `one active agent at a time, switches after ${STICKY_MS / 1000}s of quiet` }),
             mark("all", { label: "$(eye) All agents" }),
             mark({ agent: "claude-code" }, { label: "$(account) Claude Code", description: "every session" }),
+            mark({ agent: "gemini" }, { label: "$(account) Gemini", description: "Antigravity Desktop sessions" }),
             mark({ agent: "codex" }, { label: "$(account) Codex", description: "every session" }),
             mark("off", { label: "$(eye-closed) Off" })
         ];
@@ -363,13 +373,14 @@ export function activate(context: vscode.ExtensionContext) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
+            if (source === "Gemini" && change.expectedText !== disk) continue;
             const version = doc.version;
             const valid = () => canReveal() && !doc.isDirty && doc.version === version;
             const { ranges: lines, edits, complete } = resolveEdits(change, disk);
             if (source === "Claude Code" && (!complete || !lines.length ||
                 (change.expectedText !== undefined && change.expectedText !== disk))) continue;
             if (source === "Codex Desktop" && !lines.length) continue;
-            const report = source === "Claude Code" ? undefined : {
+            const report = source === "Claude Code" || source === "Gemini" ? undefined : {
                 source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
             };
             const previous = report && codexReplays.match(doc, report);
@@ -380,7 +391,7 @@ export function activate(context: vscode.ExtensionContext) {
             }
             const signature = JSON.stringify(lines);
             const lastClaude = recentClaude.get(doc);
-            if (!report && lastClaude?.version === doc.version && lastClaude.ranges === signature
+            if (source === "Claude Code" && lastClaude?.version === doc.version && lastClaude.ranges === signature
                 && Date.now() - lastClaude.at < 15000) continue;
             const entry = { uri: doc.uri.toString(), line: lines[0]?.[0] ?? 0 };
             const snapshot = await gitSnapshot(file, disk);
@@ -391,12 +402,12 @@ export function activate(context: vscode.ExtensionContext) {
             // Far behind the agent, show the result at once instead of animating it.
             const startedAt = Date.now();
             const animate = startedAt - receivedAt < STALE_EDIT_MS;
-            const replay = animate ? Replay.create(disk, edits, change.added, complete, playback.snapshot(doc)) : undefined;
+            const replay = animate ? Replay.create(disk, edits, change.added, complete, change.before ?? playback.snapshot(doc)) : undefined;
             const deadline = () => {
                 const behind = Math.max(0, pendingEdits - 1) + changes.length - index - 1;
                 return startedAt + Math.max(MIN_EDIT_MS, maxEditMs() / (1 + behind));
             };
-            if (replay && !(await playback.play(doc, replay, source === "Claude Code" ? source : "Codex", valid, tracker.cursorLabel(origin), deadline)) || !valid()) {
+            if (replay && !(await playback.play(doc, replay, source === "Codex Desktop" ? "Codex" : source, valid, tracker.cursorLabel(origin), deadline)) || !valid()) {
                 await playback.closePreview(doc);
                 continue;
             }
@@ -408,7 +419,7 @@ export function activate(context: vscode.ExtensionContext) {
             editor.setDecorations(mark, ranges);
             if (ranges.length) editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
             if (report) codexReplays.record(doc, report, { ...entry, snapshot });
-            else recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
+            else if (source === "Claude Code") recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
             log.info("Opened", path.relative(root, file), lines.map(([a, b]) => `${a + 1}-${b + 1}`).join(", "), source);
         }
     }
@@ -419,7 +430,8 @@ export function activate(context: vscode.ExtensionContext) {
         const root = await realpath(folder.uri.fsPath);
         if (disposed || running.has(key) || !vscode.workspace.workspaceFolders?.some(f => f.uri.toString() === key)) return;
         const exe = owlrExecutable();
-        const child = spawn(exe, ["listen"], { cwd: root, windowsHide: true, stdio: "pipe" });
+        const ide = vscode.env.uriScheme.toLowerCase().includes("antigravity") ? "antigravity-ide" : "vscode";
+        const child = spawn(exe, ["listen"], { cwd: root, env: { ...process.env, OWLR_LISTENER_IDE: ide }, windowsHide: true, stdio: "pipe" });
         const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
         const terminals = new Map<TerminalAgent, AgentTerminal>();
         let stopped = false;
@@ -439,7 +451,11 @@ export function activate(context: vscode.ExtensionContext) {
                 }
             }
         })().catch(error => log.warn(String(error)));
-        const startDesktop = () => followDesktop(folder, root, client, () => !disposed && !stopped && watchEnabled && tracker.target !== "off", (thread, file) => {
+        const startDesktop = () => followDesktop(folder, root, client, () => !disposed && !stopped && watchEnabled && tracker.target !== "off", async (thread, file, group, title) => {
+            if (!ready.has(key)) return false;
+            const selected = await new Promise<boolean>(resolve => execFile(exe, ["_desktop-edit", ide, file, group, title ?? ""],
+                { cwd: root, windowsHide: true }, (error, stdout) => resolve(error ? ide === "vscode" : stdout.trim() === "selected")));
+            if (!selected || stopped || disposed || !watchEnabled) return false;
             const origin = origins.fromThread(thread);
             observe(origin, { kind: origin.kind, title: origin.title, file });
             const accepted = tracker.accept(origin);
@@ -503,7 +519,7 @@ export function activate(context: vscode.ExtensionContext) {
                 const event = JSON.parse(frame);
                 if (event?.version !== 1) return;
                 const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
-                const agent = event.agent === "codex" || event.agent === "claude-code" ? event.agent as Provider : undefined;
+                const agent = event.agent === "codex" || event.agent === "claude-code" || event.agent === "gemini" ? event.agent as Provider : undefined;
                 const origin = agent === "codex" ? await origins.frame(event)
                     : { agent, session: text(event.session_id), subagent: text(event.agent_id), kind: undefined, title: undefined };
                 if (stopped || disposed || watchAtReceipt !== watchGeneration) return;

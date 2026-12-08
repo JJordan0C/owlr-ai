@@ -35,6 +35,18 @@ test("inserting lines moves existing code down before the first character is typ
     assert.equal(replay.cursor, final.length - tail.length);
 });
 
+test("Gemini snapshots move the complete indented line down before typing", () => {
+    const before = "    return value;\n";
+    const final = "    return early;\n" + before;
+    const replay = Replay.create(final, [], false, false, before);
+    replay.step(1);
+    assert.equal(replay.text, "\n" + before);
+    replay.step(1);
+    assert.equal(replay.text, " \n" + before);
+    while (!replay.done) replay.step(1);
+    assert.equal(replay.text, final);
+});
+
 test("a multiline insertion inside an expression keeps its suffix on the next line", () => {
     const before = "call(value);";
     const final = "call(first,\n    value);";

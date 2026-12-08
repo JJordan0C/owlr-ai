@@ -61,11 +61,22 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
     } else {
         requested
     };
-    if crate::antigravity::selected() {
-        crate::antigravity::preview(&file, lines, !read)?;
-    } else if crate::watch::Watch::VsCode.enabled()?
-        && let Ok(stream) = listener::connect(&cwd)
+    let panel_error = if crate::antigravity::selected() {
+        crate::antigravity::preview(&file, lines, !read).err()
+    } else {
+        None
+    };
+    let editor = if crate::watch::Watch::VsCode.enabled()? {
+        listener::connect(&cwd).ok()
+    } else {
+        None
+    };
+    if let Some(error) = panel_error
+        && (error.kind() != io::ErrorKind::NotFound || editor.is_none())
     {
+        return Err(error);
+    }
+    if let Some(stream) = editor {
         use crate::terminal::Agent;
         let agent = Agent::detect(None);
         let (session_id, thread_id) = match agent {
