@@ -32,12 +32,49 @@ terminal needs Windows and Windows Terminal.
 
 ## Quick start
 
-Install Git, a current stable Rust toolchain with Cargo, Node.js 22 or later
-with npm, and VS Code with the `code` command on your PATH. You also need
-Claude Code or Codex. On Windows, building the CLI requires the MSVC C++
-build tools and the Windows SDK.
+You need Claude Code or Codex.
 
-Clone the repository and build the CLI and the VS Code extension from source:
+1. Install **Owlr AI** from the
+   [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=JJordan0C.owlr),
+   or from [Open VSX](https://open-vsx.org/extension/JJordan0C/owlr) for
+   Cursor, Windsurf and VSCodium:
+
+   ```powershell
+   code --install-extension JJordan0C.owlr
+   ```
+
+2. Set up your agents:
+   - **Windows x64**: run **Owlr AI: Set Up Agents** from the Command Palette
+     (the extension also offers it on first start). It installs the `owlr` CLI
+     into `~/.cargo/bin`, adds it to your PATH and runs `owlr init`.
+   - **macOS and Linux**: install the CLI with a stable Rust toolchain, then
+     run the setup:
+
+     ```bash
+     cargo install --locked --git https://github.com/JJordan0C/owlr-ai
+     owlr init
+     ```
+
+<p align="center">
+  <img src="docs/init.gif" width="720"
+       alt="owlr init finds Claude Code and Codex, then installs the global hooks and the owlr-ai skill for both">
+</p>
+
+Select your agents in the setup prompt. For Codex, review the hooks in
+`/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
+click the Owlr eye in the status bar and choose **Auto**. Start a new agent
+session in that folder and ask for an edit. Run `owlr status` there to check
+the bridge connection and both watch settings.
+
+If you previously used the local `owlr-local.owlr` build, keep only
+`JJordan0C.owlr` enabled and run **Developer: Reload Window**. On Windows x64,
+run **Owlr AI: Set Up Agents** again if `owlr status` omits the watch settings.
+
+### Build from source
+
+Install Git, a current stable Rust toolchain with Cargo, Node.js 22 or later
+with npm, and VS Code with the `code` command on your PATH. On Windows,
+building the CLI requires the MSVC C++ build tools and the Windows SDK.
 
 ```powershell
 git clone https://github.com/JJordan0C/owlr-ai.git
@@ -50,17 +87,6 @@ code --install-extension ./owlr.vsix
 cd ..
 owlr init
 ```
-
-<p align="center">
-  <img src="docs/init.gif" width="720"
-       alt="owlr init finds Claude Code and Codex, then installs the global hooks and the owlr-ai skill for both">
-</p>
-
-Select your agents in the setup prompt. For Codex, review the hooks in
-`/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
-click the Owlr eye in the status bar and choose **Auto**. Start a new agent
-session in that folder and ask for an edit. Run `owlr status` there to check
-the bridge connection and both watch settings.
 
 ## What's in the repository
 

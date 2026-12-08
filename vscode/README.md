@@ -33,7 +33,8 @@ and every prompt becomes one group of changes you can review later.
 
 - **Claude Code** and/or **Codex** (CLI or Desktop).
 - **Windows x64**: the CLI ships with the extension.
-- **macOS and Linux**: install the CLI from source with `cargo install`, then
+- **macOS and Linux**: install the CLI from source with
+  `cargo install --locked --git https://github.com/JJordan0C/owlr-ai`, then
   run `owlr init` in a terminal.
 
 ## Settings
