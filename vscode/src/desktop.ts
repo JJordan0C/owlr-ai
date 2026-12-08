@@ -19,7 +19,7 @@ function fileKey(file: string) {
 }
 
 export function followDesktop(folder: vscode.WorkspaceFolder, root: string, client: CodexConnection, following: () => boolean,
-    accept: (thread: CodexThread, file: string) => boolean, emit: (change: FileChange, thread: CodexThread, group: string, title?: string) => void,
+    accept: (thread: CodexThread, file: string) => boolean, emit: (change: FileChange, thread: CodexThread, group: string, itemId: string, title?: string) => void,
     warn: (message: string) => void, knownChildren: () => CodexThread[] = () => []): vscode.Disposable {
     // File notifications only wake the reader. A completed Codex item supplies attribution and lines.
     // Watching every file is only useful while the workspace has Codex hooks: a build
@@ -144,7 +144,7 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                                 titles.set(group, title && title.length > 72 ? title.slice(0, 71) + "…" : title);
                             }
                             if (disposed || !following()) return;
-                            emit(c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff), thread, group, titles.get(group));
+                            emit(c.kind.type === "add" ? { path: file, added: true, hunks: [] } : desktopUpdate(file, c.diff), thread, group, item.id, titles.get(group));
                         }
                     }
                     cursor = pastWindow || !pending.size ? null : page.nextCursor;

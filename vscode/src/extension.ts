@@ -6,7 +6,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { claudeChange, resolveEdits, FileChange, parsePatch } from "./patch";
-import { Replay } from "./replay";
+import { codexEditKey, Replay } from "./replay";
+import { CodexReplays } from "./codex-replays";
 import { Playback } from "./playback";
 import { followDesktop } from "./desktop";
 import { CodexConnection } from "./codex-client";
@@ -186,7 +187,8 @@ export function activate(context: vscode.ExtensionContext) {
     let lastTyped = 0;
     let disposed = false;
     let queue = Promise.resolve();
-    const recent = new WeakMap<vscode.TextDocument, { version: number; ranges: string; at: number; group: string; snapshot?: Snapshot }>();
+    const recentClaude = new WeakMap<vscode.TextDocument, { version: number; ranges: string; at: number }>();
+    const codexReplays = new CodexReplays<{ uri: string; line: number; snapshot?: Snapshot }>();
     // The status changes on events and when activity ages out. One timer, armed
     // only while something can still expire: an idle editor runs no code.
     let statusTimer: NodeJS.Timeout | undefined;
@@ -271,7 +273,7 @@ export function activate(context: vscode.ExtensionContext) {
                 return;
             }
             editor.setDecorations(mark, []);
-            recent.delete(doc);
+            recentClaude.delete(doc);
             previewEditor = editor;
             if (event.reason === "beforeEdit") previewDocument = doc;
             const end = span ? Math.min(span[1], doc.lineCount) : 0;
@@ -293,7 +295,7 @@ export function activate(context: vscode.ExtensionContext) {
         const cwd = await realpath(event.cwd);
         if (!isInside(root, cwd)) return;
         await reveal(canReveal, receivedAt, root, cwd, changes, claude ? "Claude Code" : "Codex", origin,
-            ((claude ? undefined : event.agent_id) || event.session_id) + "/" + (event.turn_id || event.tool_use_id));
+            ((claude ? undefined : event.agent_id) || event.session_id) + "/" + (event.turn_id || event.tool_use_id), event.tool_use_id);
     }
 
     type Choice = vscode.QuickPickItem & { target?: FollowTarget };
@@ -345,7 +347,7 @@ export function activate(context: vscode.ExtensionContext) {
         return choices;
     }
 
-    async function reveal(canReveal: () => boolean, receivedAt: number, root: string, cwd: string, changes: FileChange[], source: Agent, origin: Origin, group: string, title?: string) {
+    async function reveal(canReveal: () => boolean, receivedAt: number, root: string, cwd: string, changes: FileChange[], source: Agent, origin: Origin, group: string, itemId?: string, title?: string) {
         for (const [index, change] of changes.entries()) {
             if (!canReveal()) return;
             const candidate = path.resolve(cwd, change.path);
@@ -361,29 +363,31 @@ export function activate(context: vscode.ExtensionContext) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
+            const version = doc.version;
+            const valid = () => canReveal() && !doc.isDirty && doc.version === version;
             const { ranges: lines, edits, complete } = resolveEdits(change, disk);
             if (source === "Claude Code" && (!complete || !lines.length ||
                 (change.expectedText !== undefined && change.expectedText !== disk))) continue;
             if (source === "Codex Desktop" && !lines.length) continue;
-            const signature = JSON.stringify(lines);
-            const previous = recent.get(doc);
-            const entry = { uri: doc.uri.toString(), line: lines[0]?.[0] ?? 0 };
-            if (previous?.version === doc.version && previous.ranges === signature && Date.now() - previous.at < 15000
-                && (source === "Claude Code" || previous.group === group)) {
-                if (source === "Codex Desktop") {
-                    groups.record(group, title, source, { ...entry, snapshot: previous.snapshot }, previous.group);
-                    structureEdit(root, group, file, source);
-                    previous.group = group;
-                }
+            const report = source === "Claude Code" ? undefined : {
+                source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
+            };
+            const previous = report && codexReplays.match(doc, report);
+            if (previous) {
+                if (source === "Codex Desktop") groups.record(group, title, source, previous);
+                log.info("Matched existing replay", path.relative(root, file), source);
                 continue;
             }
+            const signature = JSON.stringify(lines);
+            const lastClaude = recentClaude.get(doc);
+            if (!report && lastClaude?.version === doc.version && lastClaude.ranges === signature
+                && Date.now() - lastClaude.at < 15000) continue;
+            const entry = { uri: doc.uri.toString(), line: lines[0]?.[0] ?? 0 };
             const snapshot = await gitSnapshot(file, disk);
-            if (!canReveal()) return;
+            if (!valid()) continue;
             groups.record(group, title, source, { ...entry, snapshot });
             structureEdit(root, group, file, source);
             clearPreview();
-            const version = doc.version;
-            const valid = () => canReveal() && !doc.isDirty && doc.version === version;
             // Far behind the agent, show the result at once instead of animating it.
             const startedAt = Date.now();
             const animate = startedAt - receivedAt < STALE_EDIT_MS;
@@ -403,7 +407,8 @@ export function activate(context: vscode.ExtensionContext) {
             const ranges = lines.map(([first, last]) => new vscode.Range(doc.lineAt(first).range.start, doc.lineAt(last).range.end));
             editor.setDecorations(mark, ranges);
             if (ranges.length) editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-            recent.set(doc, { version: doc.version, ranges: signature, at: Date.now(), group, snapshot });
+            if (report) codexReplays.record(doc, report, { ...entry, snapshot });
+            else recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
             log.info("Opened", path.relative(root, file), lines.map(([a, b]) => `${a + 1}-${b + 1}`).join(", "), source);
         }
     }
@@ -440,9 +445,9 @@ export function activate(context: vscode.ExtensionContext) {
             const accepted = tracker.accept(origin);
             if (!accepted) updateStatus();
             return accepted;
-        }, (change, thread, group, title) => {
+        }, (change, thread, group, itemId, title) => {
             const origin = origins.fromThread(thread);
-            enqueue(origin, () => stopped, true, (valid, receivedAt) => reveal(valid, receivedAt, root, root, [change], "Codex Desktop", origin, group, title));
+            enqueue(origin, () => stopped, true, (valid, receivedAt) => reveal(valid, receivedAt, root, root, [change], "Codex Desktop", origin, group, itemId, title));
         }, message => log.warn(message), () => tracker.sessions().filter(s => s.agent === "codex").flatMap(s =>
             s.threads.filter(t => t.subagent !== MAIN && (!t.ended || Date.now() - t.seen <= 30_000))
                 .flatMap(t => {

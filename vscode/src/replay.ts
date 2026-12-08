@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { LineEdit } from "./patch";
 
 interface Replacement { at: number; old: string; next: string; lines?: boolean }
@@ -15,6 +16,25 @@ function replacements(final: string, edits: LineEdit[]): Replacement[] {
         const old = edit.removed.length ? edit.removed.join("\n") + (newline ? "\n" : "") : "";
         return { at, old, next };
     });
+}
+
+function originalText(final: string, ops: Replacement[]) {
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const op of ops) {
+        parts.push(final.slice(cursor, op.at), op.old);
+        cursor = op.at + op.next.length;
+    }
+    parts.push(final.slice(cursor));
+    return parts.join("");
+}
+
+// For one version of a file, two patches have the same effect if undoing them
+// produces the same text. Diff producers can assign a blank line to either hunk.
+export function codexEditKey(final: string, edits: LineEdit[], added: boolean, complete: boolean) {
+    if (added) return "create";
+    if (!complete || !edits.length) return undefined;
+    return createHash("sha256").update(originalText(final, replacements(final, edits))).digest("hex");
 }
 
 function trimShared({ at, old, next }: Replacement): Replacement {
@@ -61,11 +81,7 @@ export class Replay {
     static create(final: string, edits: LineEdit[], added: boolean, complete: boolean, before?: string) {
         if (!added && !complete && before === undefined) return;
         let ops = added ? [{ at: 0, old: "", next: final }] : replacements(final, edits);
-        let initial = final;
-        for (let i = ops.length - 1; i >= 0; i--) {
-            const op = ops[i];
-            initial = initial.slice(0, op.at) + op.old + initial.slice(op.at + op.next.length);
-        }
+        let initial = originalText(final, ops);
         // The snapshot also preserves details a line diff may omit (e.g. the last newline).
         if (before !== undefined && before !== initial) {
             initial = before;

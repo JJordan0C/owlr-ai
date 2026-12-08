@@ -113,13 +113,13 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
         const origins = new CodexOrigins(client);
         const tracker = new Tracker(selection);
         const desktop = followDesktop({}, root, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
-            (_change, thread, group) => edits.push([thread.id, group]), message => { errors.push(message); finish(); }, () => children);
+            (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children);
         try {
             changed({ fsPath: path.join(root, "shared.rs") });
             await complete;
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(errors, []);
-            assert.deepEqual(edits, selection.subagent ? [["b", "b/b-turn"]] : [["a", "a/a-turn"], ["b", "b/b-turn"]]);
+            assert.deepEqual(edits, selection.subagent ? [["b", "b/b-turn", "edit"]] : [["a", "a/a-turn", "edit"], ["b", "b/b-turn", "edit"]]);
         } finally { desktop.dispose(); }
     }
 });
