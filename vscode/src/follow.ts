@@ -1,4 +1,4 @@
-export type Provider = "codex" | "claude-code" | "gemini";
+export type Provider = Lowercase<string>;
 /** The thread a session started with, as opposed to one of its subagents. */
 export const MAIN = "main";
 /**
@@ -7,7 +7,17 @@ export const MAIN = "main";
  */
 export type FollowTarget = "all" | "off" | "auto" | { agent: Provider; session?: string; subagent?: string };
 export type Origin = { agent?: Provider; session?: string; subagent?: string; sessionOnly?: boolean };
-export const names = { codex: "Codex", "claude-code": "Claude Code", gemini: "Gemini" };
+export const names: Record<string, "Codex" | "Claude Code" | "Gemini"> = {
+    codex: "Codex", "claude-code": "Claude Code", gemini: "Gemini"
+};
+
+export function validProvider(value: unknown): value is Provider {
+    return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/.test(value);
+}
+
+export function providerName(agent: Provider) {
+    return Object.hasOwn(names, agent) ? names[agent] : agent;
+}
 
 export type Activity = {
     agent: Provider; session: string; subagent: string;
@@ -62,7 +72,7 @@ export class Tracker {
     constructor(public target: FollowTarget, saved: unknown = [], now = Date.now()) {
         if (!Array.isArray(saved)) return;
         const text = (value: unknown) => typeof value === "string" ? value : undefined;
-        const rows = saved.filter(row => row && (row.agent === "codex" || row.agent === "claude-code" || row.agent === "gemini")
+        const rows = saved.filter(row => row && validProvider(row.agent)
             && typeof row.session === "string" && typeof row.subagent === "string"
             && typeof row.seen === "number" && now - row.seen < SAVED_MS);
         for (const row of rows.slice(-SAVED_ENTRIES)) {
@@ -182,7 +192,7 @@ export class Tracker {
     cursorLabel(origin: Origin) {
         const { agent, session, subagent } = origin;
         if (!agent) return undefined;
-        const provider = names[agent];
+        const provider = providerName(agent);
         if (!session || !subagent || subagent === MAIN || origin.sessionOnly) return provider;
         const entry = this.entry(agent, session, subagent);
         const name = entry && (agent === "claude-code" ? entry.kind || entry.title : entry.title);
@@ -191,19 +201,19 @@ export class Tracker {
 
     sessionName(agent: Provider, session: string) {
         const title = this.entries.get(keyOf(agent, session))?.title;
-        return names[agent] + " · " + (title || session.slice(0, 8));
+        return providerName(agent) + " · " + (title || session.slice(0, 8));
     }
 
     describe(target: FollowTarget) {
         if (target === "all") return "All agents";
         if (target === "off") return "Off";
         if (target === "auto") return "Auto";
-        if (!target.session) return names[target.agent];
+        if (!target.session) return providerName(target.agent);
         const session = this.sessionName(target.agent, target.session);
         if (target.subagent === undefined) return session;
         const entry = this.entries.get(keyOf(target.agent, target.session, target.subagent));
         return target.subagent === MAIN ? session + " › Main"
-            : names[target.agent] + " › " + (entry ? this.threadName(entry) : target.subagent.slice(0, 8));
+            : providerName(target.agent) + " › " + (entry ? this.threadName(entry) : target.subagent.slice(0, 8));
     }
 
     /** The newest rows, for workspace state. */

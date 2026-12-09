@@ -17,6 +17,14 @@ const TRANSCRIPT_BLOCK_BYTES: u64 = 256 * 1024;
 const PROMPT_KEY: &[u8] = br#""promptId":""#;
 const MAX_PROMPT_ID_BYTES: usize = 64;
 
+pub(crate) fn valid_agent(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+        })
+}
+
 #[derive(Deserialize)]
 struct ToolHook {
     session_id: String,
@@ -281,13 +289,13 @@ pub fn forward(port: Option<u16>, agent: Option<&str>) {
         );
         let record =
             |file: &str| crate::antigravity::changed(Path::new(cwd), Path::new(file), &group, None);
-        match (agent, edit.tool.as_str()) {
-            (Some("claude-code"), "Edit" | "Write") => {
+        match edit.tool.as_str() {
+            "Edit" | "Write" => {
                 if let Some(path) = edit.input["file_path"].as_str() {
                     record(path);
                 }
             }
-            (Some("codex"), "apply_patch") => {
+            "apply_patch" => {
                 if let Some(patch) = edit.input["command"].as_str() {
                     let mut lines = patch.lines().peekable();
                     while let Some(line) = lines.next() {

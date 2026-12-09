@@ -30,7 +30,12 @@ fn main() -> ExitCode {
         }
         ["init"] => return setup::wizard::run(false),
         ["init", "--all"] => return setup::wizard::run(true),
-        ["status"] => return setup::report(&["claude-code", "codex"], setup::Mode::Inspect),
+        ["status"] => {
+            return setup::report(
+                &["claude-code", "codex", "antigravity"],
+                setup::Mode::Inspect,
+            );
+        }
         [
             "watch",
             target @ ("terminal" | "vscode"),
@@ -131,13 +136,8 @@ fn main() -> ExitCode {
         }
         ["hook"] => (None, false),
         ["hook", "--editor"] => (None, true),
-        ["hook", "--agent", agent @ ("claude-code" | "codex")] => (Some(*agent), false),
-        [
-            "hook",
-            "--agent",
-            agent @ ("claude-code" | "codex"),
-            "--editor",
-        ] => (Some(*agent), true),
+        ["hook", "--agent", agent] if hook::valid_agent(agent) => (Some(*agent), false),
+        ["hook", "--agent", agent, "--editor"] if hook::valid_agent(agent) => (Some(*agent), true),
         _ => {
             ui::error("Unknown command or invalid arguments. Run owlr --help for usage.");
             return ExitCode::from(2);

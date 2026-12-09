@@ -10,7 +10,17 @@ pub(super) struct Agent {
     binary: &'static str,
 }
 
-pub(super) const AGENTS: [Agent; 2] = [
+pub(super) const DESKTOP: Agent = Agent {
+    id: "antigravity",
+    name: "Antigravity Desktop",
+    binary: "antigravity",
+};
+pub(super) const IDE: Agent = Agent {
+    id: "antigravity-ide",
+    name: "Antigravity IDE",
+    binary: "antigravity-ide",
+};
+pub(super) const AGENTS: [Agent; 3] = [
     Agent {
         id: "claude-code",
         name: "Claude Code",
@@ -21,9 +31,20 @@ pub(super) const AGENTS: [Agent; 2] = [
         name: "Codex",
         binary: "codex",
     },
+    DESKTOP,
 ];
 
 impl Agent {
+    pub fn report_installation(self, row_label: &str) {
+        let found = self.discover();
+        let label = found.as_ref().map(|p| format!("Found   {}", p.display()));
+        crate::ui::row(
+            row_label,
+            label.as_deref().unwrap_or("Not found"),
+            found.is_some(),
+        );
+    }
+
     pub fn at(self, path: &Path) -> Option<PathBuf> {
         #[cfg(windows)]
         let extensions = [".exe", ".cmd", ".bat", ".ps1"];
@@ -49,6 +70,18 @@ impl Agent {
             if !meta.is_file() {
                 return None;
             }
+            if self.id == DESKTOP.id {
+                // Older editor installs also shipped a launcher named antigravity.
+                let dir = candidate.parent()?;
+                let install = if dir.ends_with("bin") {
+                    dir.parent().unwrap_or(dir)
+                } else {
+                    dir
+                };
+                if install.join("resources/app/product.json").is_file() {
+                    return None;
+                }
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -66,6 +99,52 @@ impl Agent {
             .collect();
         if let Some(home) = env::home_dir() {
             dirs.extend([home.join(".local/bin"), home.join(".cargo/bin")]);
+        }
+        if self.id == DESKTOP.id || self.id == IDE.id {
+            #[cfg(windows)]
+            for base in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+                if let Some(path) = env::var_os(base) {
+                    let mut path = PathBuf::from(path);
+                    if base == "LOCALAPPDATA" {
+                        path.push("Programs");
+                    }
+                    if self.id == DESKTOP.id {
+                        dirs.push(path.join("antigravity"));
+                    } else {
+                        let exe = path.join("Antigravity IDE/Antigravity IDE.exe");
+                        if exe.is_file() {
+                            return Some(exe);
+                        }
+                        dirs.push(path.join("Antigravity IDE/bin"));
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            for apps in std::iter::once(PathBuf::from("/Applications"))
+                .chain(env::home_dir().map(|p| p.join("Applications")))
+            {
+                let app = if self.id == IDE.id {
+                    "Antigravity IDE"
+                } else {
+                    "Antigravity"
+                };
+                let exe = apps.join(format!("{app}.app/Contents/MacOS/{app}"));
+                if self.id == DESKTOP.id
+                    && apps
+                        .join("Antigravity.app/Contents/Resources/app/product.json")
+                        .is_file()
+                {
+                    continue;
+                }
+                if exe.is_file() {
+                    return Some(exe);
+                }
+                dirs.push(apps.join(if self.id == IDE.id {
+                    "Antigravity IDE.app/Contents/Resources/app/bin"
+                } else {
+                    "Antigravity.app/Contents/MacOS"
+                }));
+            }
         }
         #[cfg(windows)]
         if let Some(roaming) = env::var_os("APPDATA") {

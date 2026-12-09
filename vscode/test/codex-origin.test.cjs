@@ -81,17 +81,33 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
     fs.writeFileSync(path.join(root, ".codex", "hooks.json"), "{}");
     let changed;
     const watcher = { onDidChange(fn) { changed = fn; }, onDidCreate() {}, onDidDelete() {}, dispose() {} };
-    const vscode = { RelativePattern: class {}, workspace: { createFileSystemWatcher: () => watcher } };
+    const sibling = path.join(path.dirname(root), "other");
+    const vscode = { RelativePattern: class {}, workspace: {
+        createFileSystemWatcher: () => watcher,
+        getWorkspaceFolder: uri => ({ uri: { fsPath: path.dirname(uri.fsPath) } })
+    } };
     const load = Module._load;
     const mock = t.mock.method(Module, "_load", function(id, ...args) {
         return id === "vscode" ? vscode : load.call(this, id, ...args);
     });
-    const { followDesktop } = require("../out/desktop");
+    const { followDesktop, approvedHook } = require("../out/desktop");
     mock.mock.restore();
+
+    const globalFile = path.join(root, "user", "hooks.json");
+    const exe = require("../out/cli").installedCli().replaceAll("\\", "/");
+    const hook = { enabled: true, trustStatus: "trusted", eventName: "postToolUse",
+        command: `"${exe}" hook --agent codex --editor`, sourcePath: globalFile };
+    const sources = [path.join(root, ".codex/hooks.json"), globalFile];
+    assert.equal(approvedHook(hook, sources), true);
+    assert.equal(approvedHook({ ...hook, trustStatus: "untrusted" }, sources), false);
+    assert.equal(approvedHook({ ...hook, enabled: false }, sources), false);
+    assert.equal(approvedHook({ ...hook, command: "another hook --agent codex --editor" }, sources), false);
+    assert.equal(approvedHook(hook, [sources[0]]), false);
 
     const rootThread = { id: "s", sessionId: "s", originator: "Codex Desktop" };
     const children = ["a", "b"].map(id => ({ id, parentThreadId: "s", sessionId: id, originator: null }));
     for (const selection of [{ agent: "codex", session: "s" }, { agent: "codex", session: "s", subagent: "b" }]) {
+        const file = path.join(selection.subagent ? sibling : root, "shared.rs");
         const edits = [];
         let finish;
         const complete = new Promise(resolve => { finish = resolve; });
@@ -106,7 +122,7 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
             assert.equal(method, "thread/items/list");
             if (p.threadId === "s") finish();
             if (p.threadId === "s" || p.turnId) return { data: [], nextCursor: null };
-            const row = { item: { id: "edit", type: "fileChange", status: "completed", changes: [{ path: "shared.rs", kind: { type: "add" } }] },
+            const row = { item: { id: "edit", type: "fileChange", status: "completed", changes: [{ path: path.relative(root, file), kind: { type: "add" } }] },
                 turnId: p.threadId + "-turn", completedAtMs: Date.now() };
             return { data: [row, row], nextCursor: null };
         } };
@@ -115,7 +131,7 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
         const desktop = followDesktop({}, root, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
             (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children);
         try {
-            changed({ fsPath: path.join(root, "shared.rs") });
+            changed({ scheme: "file", fsPath: file });
             await complete;
             await new Promise(resolve => setImmediate(resolve));
             assert.deepEqual(errors, []);

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     io::{self, Read, Write},
     net::{Shutdown, TcpStream},
-    path::{Component, PathBuf},
+    path::{Component, Path, PathBuf},
     time::Duration,
 };
 
@@ -58,6 +58,28 @@ struct Arguments {
     end_line: Option<usize>,
 }
 
+// A pre-write hook may precede the creation of the file and its parents.
+fn resolve_target(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        match ancestor.canonicalize() {
+            Ok(base) => {
+                let suffix = path.strip_prefix(ancestor).ok()?;
+                if suffix.components().any(|c| c == Component::ParentDir) {
+                    return None;
+                }
+                return Some(if suffix.as_os_str().is_empty() {
+                    base
+                } else {
+                    base.join(suffix)
+                });
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 impl Hook {
     fn forward(self) -> Option<()> {
         if !self.model_name.to_ascii_lowercase().starts_with("gemini")
@@ -75,17 +97,14 @@ impl Hook {
             _ => return None,
         };
         let args = self.tool_call.args;
-        let path = self.cwd.join(args.path?);
-        let workspace = self
+        let path = resolve_target(&self.cwd.join(args.path?))?;
+        let root = self
             .workspace_paths
             .iter()
-            .filter(|root| root.is_absolute() && path.starts_with(root))
+            .filter(|root| root.is_absolute())
+            .filter_map(|root| root.canonicalize().ok())
+            .filter(|root| path.starts_with(root))
             .max_by_key(|root| root.components().count())?;
-        let relative = path.strip_prefix(workspace).ok()?;
-        if relative.components().any(|c| c == Component::ParentDir) {
-            return None;
-        }
-        let root = workspace.canonicalize().ok()?;
         let lines = match (args.start_line, args.end_line) {
             (start, Some(end)) if end >= start.unwrap_or(1).max(1) => {
                 Some([start.unwrap_or(1).max(1), end])
@@ -95,7 +114,7 @@ impl Hook {
         };
         let mut event = Event {
             phase,
-            path: root.join(relative),
+            path,
             conversation: self.conversation_id,
             call: self.tool_call.id,
             lines,

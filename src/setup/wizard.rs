@@ -1,6 +1,6 @@
 use super::{
     Mode,
-    discovery::{AGENTS, Agent},
+    discovery::{AGENTS, Agent, IDE},
     report_agents,
 };
 use crate::ui;
@@ -48,6 +48,8 @@ fn choose(all: bool) -> io::Result<Vec<&'static str>> {
             .unwrap_or_else(|| "Not found".into());
         ui::row(agent.name, &label, found.is_some());
     }
+    ui::section("Editor discovery");
+    IDE.report_installation(IDE.name);
     if !all {
         for (agent, found) in &mut agents {
             if found.is_some() {

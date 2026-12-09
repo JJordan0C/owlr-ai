@@ -11,6 +11,7 @@ export interface FileChange {
     hunks: Hunk[];
     expectedText?: string;
     before?: string;
+    structured?: boolean;
 }
 
 export type Lines = [number, number]; // zero-based, inclusive
@@ -30,6 +31,18 @@ export function desktopUpdate(path: string, diff: string): FileChange {
         }
     }
     return { path, added: false, hunks };
+}
+
+/** Decode the tool format independently of the provider that sent it. */
+export function toolChanges(tool: string, input: { file_path?: unknown; command?: unknown; content?: unknown } | null,
+    output: { before?: unknown; text?: unknown; type?: string; structuredPatch?: unknown } | null): FileChange[] {
+    if (tool === "apply_patch" && typeof input?.command === "string") return parsePatch(input.command);
+    if ((tool === "Edit" || tool === "Write") && typeof input?.file_path === "string"
+        && typeof output?.before === "string" && typeof output.text === "string") {
+        return [{ path: input.file_path, added: false, hunks: [],
+            before: output.before.replace(/^\uFEFF/, ""), expectedText: output.text.replace(/^\uFEFF/, "") }];
+    }
+    return claudeChange(tool, input, output).map(change => ({ ...change, structured: true }));
 }
 
 // Claude Code Edit and Write completions carry structured diff hunks.

@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
 import { Replay } from "./replay";
+import type { Provider } from "./follow";
 
 const scheme = "owlr-playback";
-export type PlaybackAgent = "Codex" | "Claude Code" | "Gemini";
+export type PlaybackAgent = "Codex" | "Claude Code" | "Gemini" | Provider;
 
 // VS Code has no overlay API for editors. It copies `textDecoration` into the
 // ::before/::after rule unescaped, so the declarations after "none" take the
@@ -185,7 +186,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         if (!valid()) return false;
         this.log.info("Playback started", agent, vscode.workspace.asRelativePath(doc.uri), this.speed, "chars/s");
         return new Promise<boolean>(resolve => {
-            const color = agentColors[agent];
+            const color = Object.hasOwn(agentColors, agent) ? agentColors[agent] : "#598a70";
             const cursor = { above: agentCursor(label, color, false), below: agentCursor(label, color, true) };
             let last = Date.now(), credit = 0;
             const timer = setInterval(() => {

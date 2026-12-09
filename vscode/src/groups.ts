@@ -2,8 +2,9 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { groupCommit, Snapshot } from "./group-git";
 import { StructureChange } from "./structure";
+import type { PlaybackAgent } from "./playback";
 
-export type Agent = "Claude Code" | "Codex" | "Codex Desktop" | "Gemini";
+export type Agent = PlaybackAgent | "Codex Desktop";
 type Entry = { uri: string; line: number; snapshot?: Snapshot };
 type Group = { id: string; title: string; custom?: boolean; files: Entry[]; commit?: string; agent?: Agent; structure?: StructureChange };
 type StructureNode = { kind: "structure"; group: Group };

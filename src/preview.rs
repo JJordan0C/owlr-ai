@@ -9,7 +9,7 @@ use std::{
 #[derive(Serialize)]
 struct Preview<'a> {
     version: u8,
-    agent: crate::terminal::Agent,
+    agent: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,7 +78,15 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
     }
     if let Some(stream) = editor {
         use crate::terminal::Agent;
-        let agent = Agent::detect(None);
+        let explicit = env::var("OWLR_AGENT")
+            .ok()
+            .filter(|name| crate::hook::valid_agent(name));
+        let agent = match explicit.as_deref() {
+            Some("codex") => Agent::Codex,
+            Some("claude-code") => Agent::ClaudeCode,
+            Some(_) => Agent::Generic,
+            None => Agent::detect(None),
+        };
         let (session_id, thread_id) = match agent {
             Agent::Codex => {
                 let thread = env::var("CODEX_THREAD_ID").ok();
@@ -88,7 +96,7 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
                 }
             }
             Agent::ClaudeCode => (env::var("CLAUDE_CODE_SESSION_ID").ok(), None),
-            Agent::Generic => (None, None),
+            Agent::Generic => (env::var("OWLR_SESSION_ID").ok(), None),
         };
         // A Claude Code subagent runs with its parent's session id.
         let verb = if read { "read" } else { "preview" };
@@ -104,7 +112,11 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
             stream,
             &Preview {
                 version: 1,
-                agent,
+                agent: match agent {
+                    Agent::Codex => "codex",
+                    Agent::ClaudeCode => "claude-code",
+                    Agent::Generic => explicit.as_deref().unwrap_or("generic"),
+                },
                 session_id,
                 thread_id,
                 kind: "preview",

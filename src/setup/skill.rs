@@ -1,18 +1,68 @@
 use sha2::{Digest, Sha256};
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 const SKILL: &str = include_str!("../../skills/owlr-ai/SKILL.md");
 const LEGACY: &str = "owlr-workspace";
 
-fn matches_skill(path: &Path) -> io::Result<bool> {
-    Ok(fs::read_to_string(path)?.replace("\r\n", "\n") == SKILL.replace("\r\n", "\n"))
+// SHA-256 of published owlr-ai skills with LF endings. Keep old entries when
+// shipping a new skill so upgrades can skip intermediate releases.
+const PACKAGED: &[&str] = &[
+    "070f462260b377a98c51310ec01f9cc1170d13a8d139ba84c814aa5f946767a9", // v0.1.18
+    "9b615c6c35f5ae7b5c909f18fe2c9940f870d07f33fc39cb00d0e8cd3390f439", // v0.1.19
+];
+
+enum Skill {
+    Current,
+    Outdated,
+    Custom,
+}
+
+fn packaged(text: &str) -> bool {
+    let hash = format!("{:x}", Sha256::digest(text.as_bytes()));
+    PACKAGED.contains(&hash.as_str())
+}
+
+fn classify(text: &str) -> Skill {
+    let normalized = text.replace("\r\n", "\n");
+    if normalized == SKILL.replace("\r\n", "\n") {
+        Skill::Current
+    } else if packaged(&normalized) {
+        Skill::Outdated
+    } else {
+        Skill::Custom
+    }
+}
+
+fn upgrade(path: &Path, original: &str) -> io::Result<()> {
+    let dir = path.parent().unwrap();
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::other(format!(
+            "Linked skill preserved; review {}",
+            path.display()
+        )));
+    }
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
+    staged.write_all(SKILL.as_bytes())?;
+    staged.as_file().set_permissions(metadata.permissions())?;
+    staged.as_file().sync_all()?;
+    if fs::read_to_string(path)? != original {
+        return Err(io::Error::other("Skill changed during setup; retry"));
+    }
+    staged.persist(path)?;
+    Ok(())
 }
 
 pub(super) fn inspect(root: &Path) -> io::Result<(&'static str, bool)> {
     let path = root.join("owlr-ai/SKILL.md");
-    match matches_skill(&path) {
-        Ok(true) => Ok(("Installed", true)),
-        Ok(false) => Ok(("Locally modified", false)),
+    match fs::read_to_string(&path).map(|text| classify(&text)) {
+        Ok(Skill::Current) => Ok(("Installed", true)),
+        Ok(Skill::Outdated) => Ok(("Update available", false)),
+        Ok(Skill::Custom) => Ok(("Locally modified", false)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((
             if root.join(LEGACY).try_exists()? {
                 "Legacy name; run owlr init"
@@ -36,29 +86,35 @@ pub(super) fn install(root: &Path) -> io::Result<(&'static str, bool)> {
         .write(true)
         .open(root.join(".owlr-skill.lock"))?;
     lock.lock()?;
-    let installed = !dest.try_exists()?;
-    if installed {
+    let status = if !dest.try_exists()? {
         let staged = tempfile::Builder::new()
             .prefix(".owlr-setup-")
             .tempdir_in(root)?;
         fs::write(staged.path().join("SKILL.md"), SKILL)?;
         fs::rename(staged.path(), &dest)?;
-    } else if !matches_skill(&path)? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("Existing skill differs; review {}", path.display()),
-        ));
-    }
+        "Installed"
+    } else {
+        let original = fs::read_to_string(&path)?;
+        match classify(&original) {
+            Skill::Current => "Already installed",
+            Skill::Outdated => {
+                upgrade(&path, &original)?;
+                "Updated"
+            }
+            Skill::Custom => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "Locally modified skill preserved; review {}",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    };
     let old = root.join(LEGACY);
     if !old.try_exists()? {
-        return Ok((
-            if installed {
-                "Installed"
-            } else {
-                "Already installed"
-            },
-            true,
-        ));
+        return Ok((status, true));
     }
     // Only retire an unmodified, single-file release. Never traverse linked
     // directories or remove extra files that belong to the user.
@@ -90,4 +146,12 @@ pub(super) fn install(root: &Path) -> io::Result<(&'static str, bool)> {
         }
     }
     Ok(("Installed; custom owlr-workspace preserved", false))
+}
+
+#[test]
+fn current_skill_has_a_fingerprint_for_future_upgrades() {
+    assert!(
+        packaged(&SKILL.replace("\r\n", "\n")),
+        "Add the new skill's LF-normalized SHA-256 to PACKAGED"
+    );
 }

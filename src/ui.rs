@@ -31,7 +31,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command(
                 "setup",
                 "Set up one agent",
-                "setup --agent codex|claude-code",
+                "setup --agent codex|claude-code|antigravity",
             ),
         ],
     ),
@@ -77,7 +77,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command(
                 "hook",
                 "Forward an agent event from standard input",
-                "hook [--agent claude-code|codex] [--editor]",
+                "hook [--agent NAME] [--editor]",
             ),
             Command(
                 "antigravity",

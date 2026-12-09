@@ -1,4 +1,8 @@
 type Source = "Codex" | "Codex Desktop";
+export function isCodexSource(source: string): source is Source {
+    return source === "Codex" || source === "Codex Desktop";
+}
+
 export type CodexReport = { source: Source; group: string; id?: string; effect?: string };
 type Seen<T> = { group: string; effect?: string; ids: Partial<Record<Source, string | undefined>>; value: T };
 

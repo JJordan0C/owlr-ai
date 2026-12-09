@@ -1,6 +1,8 @@
 import * as path from "node:path";
+import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import * as vscode from "vscode";
+import { installedCli } from "./cli";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
 import { desktopUpdate, FileChange } from "./patch";
@@ -18,20 +20,36 @@ function fileKey(file: string) {
     return process.platform === "win32" ? path.toNamespacedPath(absolute).toLowerCase() : absolute;
 }
 
+export function approvedHook(hook: Hook, files: string[]) {
+    if (!hook.enabled || hook.trustStatus !== "trusted" || hook.eventName !== "postToolUse"
+        || !hook.command || !hook.sourcePath || !files.some(file => fileKey(file) === fileKey(hook.sourcePath))) return false;
+    const suffix = " hook --agent codex --editor";
+    if (!hook.command.endsWith(suffix)) return false;
+    const program = hook.command.slice(0, -suffix.length);
+    if (program === "owlr") return true;
+    const installed = installedCli();
+    const exe = process.platform === "win32" ? installed.replaceAll("\\", "/") : installed;
+    return program === exe || program === `"${exe}"` || program === `'${exe.replaceAll("'", "'\\''")}'`;
+}
+
 export function followDesktop(folder: vscode.WorkspaceFolder, root: string, client: CodexConnection, following: () => boolean,
     accept: (thread: CodexThread, file: string, group: string, title?: string) => boolean | Promise<boolean>, emit: (change: FileChange, thread: CodexThread, group: string, itemId: string, title?: string) => void,
     warn: (message: string) => void, knownChildren: () => CodexThread[] = () => []): vscode.Disposable {
     // File notifications only wake the reader. A completed Codex item supplies attribution and lines.
     // Watching every file is only useful while the workspace has Codex hooks: a build
     // writing thousands of files would otherwise wake this extension for nothing.
-    const hooksFile = path.join(root, ".codex/hooks.json");
-    const hooksWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, ".codex/hooks.json"), false, true, false);
+    const home = process.env.CODEX_HOME || path.join(homedir(), ".codex");
+    const files = [path.join(root, ".codex/hooks.json"), path.join(home, "hooks.json")];
+    const hooksWatchers = [new vscode.RelativePattern(folder, ".codex/hooks.json"), new vscode.RelativePattern(home, "hooks.json")]
+        .map(pattern => vscode.workspace.createFileSystemWatcher(pattern, false, true, false));
     let watcher: vscode.FileSystemWatcher | undefined;
     function updateWatcher() {
         if (disposed) return;
-        if (existsSync(hooksFile)) {
+        if (files.some(existsSync)) {
             if (watcher) return;
-            watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/*"), false, false, true);
+            // A thread in this root can update any folder in the same window.
+            // Keep hook approval and thread lookup scoped to its originating root.
+            watcher = vscode.workspace.createFileSystemWatcher("**/*", false, false, true);
             watcher.onDidChange(changed);
             watcher.onDidCreate(changed);
         } else {
@@ -53,8 +71,9 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
         if (!timer && !busy && !disposed) timer = setTimeout(() => { timer = undefined; void poll(); }, delay);
     }
     function changed(uri: vscode.Uri) {
-        if (!following()) return;
-        if (/(^|[\\/])(\.git|node_modules|target)([\\/]|$)/.test(path.relative(root, uri.fsPath))) return;
+        if (!following() || uri.scheme !== "file") return;
+        const owner = vscode.workspace.getWorkspaceFolder(uri);
+        if (!owner || /(^|[\\/])(\.git|node_modules|target)([\\/]|$)/.test(path.relative(owner.uri.fsPath, uri.fsPath))) return;
         pending.set(fileKey(uri.fsPath), Date.now());
         schedule(250);
     }
@@ -64,11 +83,9 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
             for (const [file, time] of pending) if (Date.now() - time > windowMs) pending.delete(file);
             if (!following()) pending.clear();
             if (!pending.size) return;
-            if (!existsSync(hooksFile)) { pending.clear(); return; }
+            if (!files.some(existsSync)) { pending.clear(); return; }
             const review = await client.request<{ data: { hooks: Hook[] }[] }>("hooks/list", { cwds: [root] });
-            const hookPath = fileKey(path.join(root, ".codex/hooks.json"));
-            const approved = review.data.some(row => row.hooks.some(h => h.enabled && h.trustStatus === "trusted"
-                && h.eventName === "postToolUse" && h.command === "owlr hook --agent codex --editor" && fileKey(h.sourcePath) === hookPath));
+            const approved = review.data.some(row => row.hooks.some(h => approvedHook(h, files)));
             if (!approved) { pending.clear(); return; }
             const observations = new Map(pending);
             const earliest = Math.max(started, Math.min(...observations.values()) - 1500);
@@ -160,10 +177,16 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
             if (pending.size) schedule(1000);
         }
     }
-    hooksWatcher.onDidCreate(updateWatcher);
-    hooksWatcher.onDidDelete(updateWatcher);
+    for (const hooksWatcher of hooksWatchers) {
+        hooksWatcher.onDidCreate(updateWatcher);
+        hooksWatcher.onDidDelete(updateWatcher);
+    }
     updateWatcher();
     return { dispose() {
-        disposed = true; clearTimeout(timer); hooksWatcher.dispose(); watcher?.dispose(); pending.clear();
+        disposed = true;
+        clearTimeout(timer);
+        hooksWatchers.forEach(w => w.dispose());
+        watcher?.dispose();
+        pending.clear();
     } };
 }

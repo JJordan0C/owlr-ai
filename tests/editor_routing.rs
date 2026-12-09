@@ -63,6 +63,34 @@ fn hook(home: &Path, root: &Path, agent: &str, payload: Value) {
 }
 
 #[test]
+fn gemini_routes_relative_paths_only_to_declared_workspace_folders() {
+    let home = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let first = workspace.path().join("first");
+    let second = workspace.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let target = second.join("code.txt");
+    fs::write(&target, "example").unwrap();
+    let vs = Ide::start(home.path(), &second, "vscode");
+    for roots in [json!([first]), json!([first, second])] {
+        hook(
+            home.path(),
+            &first,
+            "antigravity",
+            json!({
+                "modelName":"gemini", "conversationId":"chat", "cwd":first, "workspacePaths":roots,
+                "hookEventName":"PostToolUse",
+                "toolCall":{"id":"read","name":"read_file","args":{"Path":"../second/code.txt"}}
+            }),
+        );
+    }
+    let events = vs.finish();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["path"], json!(target.canonicalize().unwrap()));
+}
+
+#[test]
 fn each_source_chooses_one_live_ide_for_the_same_workspace() {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

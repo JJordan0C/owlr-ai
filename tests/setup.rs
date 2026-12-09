@@ -17,6 +17,12 @@ fn owlr(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_owlr"))
         .args(args)
         .current_dir(root)
+        .env("HOME", root)
+        .env("USERPROFILE", root)
+        .env("APPDATA", root.join("Roaming"))
+        .env("LOCALAPPDATA", root.join("Local"))
+        .env("ProgramFiles", root.join("Programs"))
+        .env("ProgramFiles(x86)", root.join("Programs-x86"))
         .env("CLAUDE_CONFIG_DIR", root.join("claude"))
         .env("CODEX_HOME", root.join("codex"))
         .env("PATH", &bin)
@@ -111,6 +117,13 @@ fn status_is_read_only_and_reflects_hook_coverage() {
     let text = String::from_utf8(after.stdout).unwrap();
     assert!(after.status.success() && text.contains("Setup needed") && text.contains("Configured"));
     assert_eq!(fs::read_to_string(path).unwrap(), config.to_string());
+    // The test executable stands in for Codex and cannot answer hooks/list.
+    assert!(owlr(root, &["setup", "--agent", "codex"]).status.success());
+    let status = owlr(root, &["status"]);
+    assert!(status.status.success());
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert!(text.contains("Hook trust") && text.contains("Unable to verify"));
+    assert!(text.contains("/hooks"));
 }
 
 #[test]
@@ -150,10 +163,216 @@ fn setup_migrates_packaged_skills_and_preserves_user_edits() {
 }
 
 #[test]
+fn init_upgrades_only_recognized_releases_and_status_is_read_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let current = include_str!("../skills/owlr-ai/SKILL.md");
+    let previous = include_str!("fixtures/owlr-ai-v0.1.18.md").replace("\r\n", "\n");
+    let codex = root.join("codex/skills/owlr-ai/SKILL.md");
+    let claude = root.join("claude/skills/owlr-ai/SKILL.md");
+    let custom = format!("{previous}\nCustom instructions\n");
+    for path in [&codex, &claude] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    let windows = previous.replace('\n', "\r\n");
+    fs::write(&codex, &windows).unwrap();
+    fs::write(&claude, &custom).unwrap();
+    let extra = codex.with_file_name("notes.txt");
+    fs::write(&extra, "keep").unwrap();
+
+    let before = owlr(root, &["status"]);
+    assert!(before.status.success());
+    let text = String::from_utf8_lossy(&before.stdout);
+    assert_eq!(text.matches("Update available").count(), 1, "{text}");
+    assert_eq!(text.matches("Locally modified").count(), 1, "{text}");
+    assert_eq!(fs::read_to_string(&codex).unwrap(), windows);
+
+    let mixed = owlr(root, &["init", "--all"]);
+    assert!(!mixed.status.success());
+    assert_eq!(fs::read_to_string(&claude).unwrap(), custom);
+    assert_eq!(fs::read_to_string(&codex).unwrap(), current);
+    assert_eq!(fs::read_to_string(&extra).unwrap(), "keep");
+
+    fs::write(&claude, previous).unwrap();
+    let upgraded = owlr(root, &["init", "--all"]);
+    assert!(upgraded.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&upgraded.stdout)
+            .matches("Updated")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_to_string(&claude).unwrap(), current);
+    let repeated = owlr(root, &["init", "--all"]);
+    assert!(repeated.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&repeated.stdout)
+            .matches("Already installed")
+            .count(),
+        2
+    );
+    let after = owlr(root, &["status"]);
+    assert!(after.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&after.stdout)
+            .lines()
+            .filter(|line| line.contains("owlr-ai skill") && line.contains("Installed"))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn init_requires_selection_when_input_is_redirected() {
     let temp = tempfile::tempdir().unwrap();
     let result = owlr(temp.path(), &["init"]);
     assert!(!result.status.success());
     assert!(!temp.path().join("codex").exists());
     assert!(!temp.path().join("claude").exists());
+}
+
+fn fake_app(root: &Path, name: &str) {
+    let bin = root.join("test-bin");
+    fs::create_dir_all(&bin).unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_owlr"),
+        bin.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)),
+    )
+    .unwrap();
+}
+
+#[test]
+fn desktop_setup_accepts_manual_configuration_and_fills_only_missing_events() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fake_app(root, "antigravity");
+    let config = root.join(".gemini/config");
+    let mcp = config.join("mcp_config.json");
+    let hooks = config.join("hooks.json");
+    fs::create_dir_all(&config).unwrap();
+    let server = json!({"command":env!("CARGO_BIN_EXE_owlr"),"args":["antigravity",root],"env":{"CUSTOM":"1"}});
+    let original =
+        json!({"mcpServers":{"owlr-ai":server,"custom":{"command":"custom"}}}).to_string();
+    fs::write(&mcp, &original).unwrap();
+    let existing = json!({"matcher":"^write_file$","hooks":[{"type":"command","command":"owlr hook --agent antigravity"}]});
+    let other = json!({"matcher":".*","hooks":[{"type":"command","command":"custom"}]});
+    fs::write(
+        &hooks,
+        json!({"custom":{"PreToolUse":[existing,other]}}).to_string(),
+    )
+    .unwrap();
+
+    let setup = owlr(root, &["init", "--all"]);
+    assert!(
+        setup.status.success(),
+        "{}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&setup.stdout)
+            .lines()
+            .any(|line| line.trim() == "Antigravity Desktop")
+    );
+    let bytes = fs::read(&hooks).unwrap();
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result["custom"]["PreToolUse"], json!([existing, other]));
+    assert_eq!(
+        result["owlr-ai"]["PreToolUse"][0]["matcher"],
+        "^(edit_file)$"
+    );
+    assert_eq!(
+        result["owlr-ai"]["PostToolUse"][0]["matcher"],
+        "^(read_file|write_file|edit_file)$"
+    );
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    let status = owlr(root, &["status"]);
+    assert!(status.status.success());
+    let stdout = String::from_utf8_lossy(&status.stdout);
+    for heading in ["Current folder", "Antigravity Desktop", "Antigravity IDE"] {
+        assert_eq!(
+            stdout.lines().filter(|line| line.trim() == heading).count(),
+            1
+        );
+    }
+    for label in ["MCP server", "File hooks"] {
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line.contains(label) && line.contains("Configured")),
+            "{stdout}"
+        );
+    }
+    assert_eq!(fs::read(&hooks).unwrap(), bytes);
+    assert_eq!(fs::read_to_string(&mcp).unwrap(), original);
+}
+
+#[test]
+fn desktop_setup_creates_new_files_and_preserves_a_legacy_server() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fake_app(root, "antigravity");
+    let config = root.join(".gemini/config");
+    assert!(owlr(root, &["status"]).status.success());
+    assert!(!config.exists());
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    let mcp = config.join("mcp_config.json");
+    let hooks = config.join("hooks.json");
+    let mut json: Value = serde_json::from_slice(&fs::read(&mcp).unwrap()).unwrap();
+    let mut server = json["mcpServers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("owlr-ai")
+        .unwrap();
+    assert_eq!(server["args"], json!(["antigravity"]));
+    assert!(Path::new(server["command"].as_str().unwrap()).is_absolute());
+    server["disabled"] = json!(true);
+    json["mcpServers"]["last-ai-changes"] = server.clone();
+    fs::write(&mcp, json.to_string()).unwrap();
+    let manual = include_bytes!("../docs/antigravity-hooks.json");
+    fs::write(&hooks, manual).unwrap();
+    assert!(owlr(root, &["init", "--all"]).status.success());
+    let result: Value = serde_json::from_slice(&fs::read(&mcp).unwrap()).unwrap();
+    assert_eq!(result["mcpServers"], json!({"owlr-ai":server}));
+    assert_eq!(fs::read(&hooks).unwrap(), manual);
+    assert!(
+        String::from_utf8_lossy(&owlr(root, &["status"]).stdout)
+            .contains("Disabled in user settings")
+    );
+}
+
+#[test]
+fn invalid_desktop_configuration_is_reported_before_writing_other_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let config = root.join(".gemini/config");
+    fs::create_dir_all(&config).unwrap();
+    let hooks = config.join("hooks.json");
+    fs::write(&hooks, "{broken").unwrap();
+    assert!(
+        !owlr(root, &["setup", "--agent", "antigravity"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), "{broken");
+    assert!(!config.join("mcp_config.json").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn ide_alone_is_detected_without_installing_desktop_hooks() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fake_app(root, "antigravity-ide");
+    let result = owlr(root, &["init", "--all"]);
+    let text = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success());
+    assert!(
+        text.lines()
+            .any(|l| l.contains("Antigravity IDE") && l.contains("Found"))
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("Antigravity Desktop") && l.contains("Not found"))
+    );
+    assert!(!root.join(".gemini").exists());
 }

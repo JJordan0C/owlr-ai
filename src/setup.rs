@@ -1,3 +1,6 @@
+mod antigravity;
+mod codex_trust;
+mod config;
 mod discovery;
 mod hooks;
 mod skill;
@@ -28,20 +31,28 @@ fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
-        ui::section("Workspace");
-        match env::current_dir() {
+        ui::section("Current folder");
+        match env::current_dir().and_then(|dir| {
+            ui::note(&format!("  {}", dir.display()));
+            dir.canonicalize()
+        }) {
             Ok(dir) => {
-                ui::note(&format!("  {}", dir.display()));
-                let connected = crate::listener::connect(&dir).is_ok();
-                ui::row(
-                    "VS Code bridge",
-                    if connected {
-                        "Connected"
-                    } else {
-                        "Not connected"
-                    },
-                    connected,
-                );
+                use crate::listener::Editor;
+                for (name, editor) in [
+                    ("VS Code bridge", Editor::VsCode),
+                    ("Antigravity IDE bridge", Editor::Antigravity),
+                ] {
+                    let connected = dir.ancestors().any(|p| editor.connect(p).is_ok());
+                    ui::row(
+                        name,
+                        if connected {
+                            "Connected"
+                        } else {
+                            "Not connected"
+                        },
+                        connected,
+                    );
+                }
             }
             Err(error) => {
                 ui::error(&error.to_string());
@@ -55,6 +66,10 @@ fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {
             ui::error(&error.to_string());
             success = false;
         }
+    }
+    if inspect {
+        ui::section(discovery::IDE.name);
+        discovery::IDE.report_installation("Application");
     }
     if !inspect && success {
         ui::section("Next steps");
@@ -71,6 +86,9 @@ fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {
 }
 
 fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
+    if agent == discovery::DESKTOP.id {
+        return antigravity::report(mode);
+    }
     let (variable, fallback, filename, matcher) = match agent {
         "codex" => ("CODEX_HOME", ".codex", "hooks.json", "^apply_patch$"),
         "claude-code" => (
@@ -79,7 +97,11 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
             "settings.json",
             "^(Edit|Write)$",
         ),
-        _ => return Err(io::Error::other("expected codex or claude-code")),
+        _ => {
+            return Err(io::Error::other(
+                "expected codex, claude-code or antigravity",
+            ));
+        }
     };
     let config = env::var_os(variable)
         .filter(|s| !s.is_empty())
@@ -112,6 +134,9 @@ fn agent_report(agent: &str, mode: Mode) -> io::Result<()> {
     let hook_error = match result {
         Ok((label, ready)) => {
             ui::row("Global hooks", label, ready);
+            if mode == Mode::Inspect && agent == "codex" && ready {
+                codex_trust::report(&settings, matcher);
+            }
             None
         }
         Err(e) => {

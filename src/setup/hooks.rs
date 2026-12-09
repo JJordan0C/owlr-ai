@@ -1,81 +1,41 @@
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{self, Write},
-    path::Path,
-};
+use std::{io, path::Path};
+
+pub(super) const EVENTS: [&str; 5] = [
+    "SessionStart",
+    "SessionEnd",
+    "SubagentStart",
+    "SubagentStop",
+    "PostToolUse",
+];
 
 pub(super) fn install(path: &Path, agent: &str, edit_matcher: &str) -> io::Result<bool> {
-    // Keep symlinked dotfiles linked to their original configuration.
-    let target = match fs::symlink_metadata(path) {
-        Ok(_) => fs::canonicalize(path)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_owned(),
-        Err(e) => return Err(e),
-    };
-    let parent = target.parent().unwrap();
-    let lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(parent.join(".owlr-setup.lock"))?;
-    lock.lock()?;
-    let original = read_optional(&target)?;
-    let mut config = parse(original.as_deref())?;
-    if !merge(&mut config, agent, edit_matcher)? {
-        return Ok(false);
-    }
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer_pretty(&mut file, &config)?;
-    writeln!(file)?;
-    if original.is_some() {
-        file.as_file()
-            .set_permissions(fs::metadata(&target)?.permissions())?;
-    }
-    file.as_file().sync_all()?;
-    if read_optional(&target)? != original {
-        return Err(io::Error::other(
-            "configuration changed during setup; retry",
-        ));
-    }
-    file.persist(&target)?;
-    Ok(true)
-}
-
-fn parse(bytes: Option<&[u8]>) -> io::Result<Value> {
-    match bytes {
-        Some(bytes) => Ok(serde_json::from_slice(
-            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes),
-        )?),
-        None => Ok(json!({})),
-    }
+    super::config::update(path, |config| merge(config, agent, edit_matcher, None))
 }
 
 pub(super) fn inspect(path: &Path, agent: &str, matcher: &str) -> io::Result<(&'static str, bool)> {
-    let Some(bytes) = read_optional(path)? else {
+    let Some(bytes) = super::config::read_optional(path)? else {
         return Ok(("Not configured", false));
     };
-    let mut config = parse(Some(&bytes))?;
+    let mut config = super::config::parse(Some(&bytes))?;
     if agent == "claude-code" && config["disableAllHooks"] == true {
         return Ok(("Disabled in user settings", false));
     }
     // Apply the same coverage check as init to an in-memory copy only.
-    if merge(&mut config, agent, matcher)? {
+    let installed = (agent == "codex").then(installed_codex_handler).flatten();
+    if merge(&mut config, agent, matcher, installed.as_ref())? {
         Ok(("Setup needed", false))
     } else {
         Ok(("Configured", true))
     }
 }
 
-fn read_optional(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn merge(config: &mut Value, agent: &str, edit_matcher: &str) -> io::Result<bool> {
+fn merge(
+    config: &mut Value,
+    agent: &str,
+    edit_matcher: &str,
+    installed: Option<&Value>,
+) -> io::Result<bool> {
     let invalid =
         |field: &str| io::Error::new(io::ErrorKind::InvalidData, format!("invalid {field}"));
     let config = config
@@ -89,13 +49,7 @@ fn merge(config: &mut Value, agent: &str, edit_matcher: &str) -> io::Result<bool
     let handler = hook_handler(agent)?;
     let legacy = format!("owlr hook --agent {agent} --editor");
     let mut changed = false;
-    for event in [
-        "SessionStart",
-        "SessionEnd",
-        "SubagentStart",
-        "SubagentStop",
-        "PostToolUse",
-    ] {
+    for event in EVENTS {
         let matcher = (event == "PostToolUse").then_some(edit_matcher);
         let groups = hooks
             .entry(event)
@@ -108,7 +62,9 @@ fn merge(config: &mut Value, agent: &str, edit_matcher: &str) -> io::Result<bool
                 && group["hooks"].as_array().is_some_and(|handlers| {
                     handlers.iter().any(|h| {
                         h["type"] == "command"
-                            && (h["command"] == handler["command"] || h["command"] == legacy)
+                            && (h["command"] == handler["command"]
+                                || h["command"] == legacy
+                                || installed.is_some_and(|exe| h["command"] == exe["command"]))
                     })
                 })
         }) {
@@ -124,10 +80,28 @@ fn merge(config: &mut Value, agent: &str, edit_matcher: &str) -> io::Result<bool
     Ok(changed)
 }
 
-fn hook_handler(agent: &str) -> io::Result<Value> {
+pub(super) fn hook_handler(agent: &str) -> io::Result<Value> {
+    handler_for(agent, &std::env::current_exe()?)
+}
+
+// The extension can run a bundled CLI while hooks use the installed copy.
+pub(super) fn installed_codex_handler() -> Option<Value> {
+    let cargo = std::env::var_os("CARGO_HOME")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))?;
+    let exe = cargo
+        .join("bin")
+        .join(format!("owlr{}", std::env::consts::EXE_SUFFIX));
+    if !exe.is_file() {
+        return None;
+    }
+    handler_for("codex", &exe).ok()
+}
+
+fn handler_for(agent: &str, exe: &Path) -> io::Result<Value> {
     // A global hook runs from the project directory. Invoke the installed
     // binary directly so a same-named executable in a project cannot shadow it.
-    let exe = std::env::current_exe()?;
     let exe = exe
         .to_str()
         .ok_or_else(|| io::Error::other("non-UTF-8 executable path"))?;
@@ -148,13 +122,18 @@ fn hook_handler(agent: &str) -> io::Result<Value> {
         // inside quotes.
         if exe.contains(['%', '!', '\r', '\n']) {
             return Err(io::Error::other(
-                "Codex cannot safely quote this executable path for cmd.exe",
+                "cannot safely quote this executable path for cmd.exe",
             ));
         }
         format!("\"{exe}\"")
     } else {
         format!("'{}'", exe.replace('\'', "'\\''"))
     };
-    handler["command"] = json!(format!("{program} hook --agent {agent} --editor"));
+    let flags = if agent == "antigravity" {
+        ""
+    } else {
+        " --editor"
+    };
+    handler["command"] = json!(format!("{program} hook --agent {agent}{flags}"));
     Ok(handler)
 }

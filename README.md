@@ -32,7 +32,7 @@ terminal needs Windows and Windows Terminal.
 
 ## Quick start
 
-You need Claude Code or Codex.
+You need Claude Code, Codex or Antigravity Desktop with Gemini.
 
 1. Install **Owlr AI** from the
    [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=JJordan0C.owlr),
@@ -118,6 +118,38 @@ The channel is bidirectional. `owlr selection` sends
 `{"kind":"selectionRequest"}`, the listener asks the editor over its stdin/stdout
 pipe, and the reply (active file + selected ranges) comes back on the socket.
 
+### Multi-root workspaces and other agents
+
+Start the agent in any local folder of the trusted VS Code workspace. A single
+session can preview and edit files in the other folders in that window. Owlr
+checks the resolved path of each file, including the destination of a move.
+
+For an agent with custom hooks, send one JSON event on stdin to
+`owlr hook --agent example-ai --editor` per invocation. Use a stable identifier
+of up to 64 lowercase ASCII letters, digits, dots, underscores or hyphens,
+starting with a letter or digit. The agent appears in **Choose Agent to Follow**
+after its first session event. For example, after a successful edit, send
+
+```json
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "session-1",
+  "tool_use_id": "edit-1",
+  "cwd": "/work/frontend",
+  "tool_name": "Edit",
+  "tool_input": { "file_path": "../backend/example.txt" },
+  "tool_response": { "before": "old\n", "text": "new\n" }
+}
+```
+
+Replace `cwd` with the agent's absolute working directory. Send the full file
+contents before and after the edit. Owlr also accepts `Read` with `file_path`,
+`Edit` and `Write` with structured patches, and `apply_patch` with the patch in
+`tool_input.command`. For CLI previews, set `OWLR_AGENT` and `OWLR_SESSION_ID`
+in the agent process before calling `owlr read` or `owlr preview`.
+
+### Terminal commands
+
 `owlr run 'cargo test'` uses the VS Code terminal when the workspace listener
 is available. On Windows it opens Windows Terminal when there is no listener.
 **Codex PowerShell** has a blue
@@ -171,20 +203,29 @@ the watch back on resumes the workspace's selected Follow mode. The terminal
 and selection bridge remain available independently. `owlr status` shows
 the two user settings and the current workspace's bridge connection.
 
-Run `owlr init` in a terminal. It looks for Claude Code and Codex before
-showing the results. For a missing agent, enter its executable or bin folder,
+Run `owlr init` in a terminal. It looks for Claude Code, Codex and Antigravity
+Desktop, and reports Antigravity IDE separately. For a missing agent, enter its executable or bin folder,
 or press Enter to skip it. Use ↑/↓ to move, Space to toggle an agent or
 **All detected agents**, and Enter to confirm. Esc cancels the selection.
 For unattended setup use `owlr init --all` to select all detected agents.
-Open a new session in each selected agent. Setup installs the `owlr-ai` skill and merges OWLR's
-edit and session hooks into the user configuration for each agent:
+Open a new session in each selected agent. For Claude Code and Codex, setup
+installs the `owlr-ai` skill and merges OWLR's edit and session hooks into
 `~/.claude/settings.json` and `~/.codex/hooks.json`. The CLI respects
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME`. In Codex, review the new hooks using
 `/hooks` or **Settings > Hooks**. To configure only one agent, run
 `owlr setup --agent claude-code` or `owlr setup --agent codex`.
 Run `owlr status` in a project to check the VS Code connection, user hook
-configuration and installed skill for both agents. When upgrading, `init`
-migrates an unmodified `owlr-workspace` skill and keeps customized copies.
+configuration and installed skill for both agents. For configured global Codex
+hooks, **Hook trust** reports whether Codex has approved the Owlr hooks for
+the current folder. If it shows **Approval required** or **Disabled**, open
+`/hooks` or **Settings > Hooks** in Codex and review the Owlr commands.
+**Unable to verify** means Codex did not return a conclusive result. Check
+the same menu manually.
+
+**Update available** means
+`owlr init` can upgrade a recognized older copy of the skill. **Locally modified**
+means the contents differ from known releases. Setup preserves these files for
+manual review. It also migrates an unmodified `owlr-workspace` skill.
 Use `owlr --help` for the command guide or `owlr <command> --help` for syntax.
 The installed skill asks which editor you use, whether to prefer its integrated
 terminal or Windows Terminal, and whether to select the shell automatically.
@@ -195,8 +236,14 @@ terminal. Antigravity Desktop lists changed files in a local MCP App. Windows Te
 
 ### Antigravity Desktop
 
-In Plugins / Customizations, open the MCP server configuration and add an entry
-to the existing `mcpServers` object. Set the executable to its absolute path:
+Select **Antigravity Desktop** in `owlr init`, or run
+`owlr setup --agent antigravity`. Setup configures the MCP server and Gemini
+file hooks under `~/.gemini/config`. Existing workspace arguments and hooks
+are preserved on repeated runs. Antigravity IDE is optional when using VS Code.
+Run `owlr status` to check the applications, editor connections, MCP server and hooks.
+
+For manual setup, add this entry to the existing `mcpServers` object in
+`mcp_config.json`, using the absolute path to the executable:
 
 ```json
 "owlr-ai": {
@@ -222,7 +269,7 @@ or VS Code. Expand the group to open individual files using the same icons on
 each row. Reads and pending edits stay out of the list.
 The panel also detects changes to UTF-8 files up to 256 KiB announced by `owlr preview`.
 
-To follow Gemini automatically, add the `owlr-ai` entry from
+If setting up the hooks manually, add the `owlr-ai` entry from
 [`antigravity-hooks.json`](docs/antigravity-hooks.json) to
 `~/.gemini/config/hooks.json`. Make sure Antigravity can find `owlr` on PATH.
 Select Gemini's project in **Last AI Changes**. Successful `edit_file` and
@@ -282,7 +329,7 @@ another program consumes the output.
 | `owlr watch terminal\|vscode on\|off` | Set either watch for the current user. |
 | `owlr status` | Show watch settings, the workspace connection and agent setup. |
 | `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
-| `owlr hook [--agent claude-code\|codex] [--editor]` | Forward one tool event read from stdin. |
+| `owlr hook [--agent NAME] [--editor]` | Forward one tool event read from stdin. |
 | `owlr hook --agent antigravity` | Send a native Gemini file event to Last AI Changes. |
 | `owlr read FILE [FIRST LAST]` | Print numbered lines **and** open/highlight them in the editor. |
 | `owlr preview FILE [FIRST LAST]` | Show a file in the editor before an edit touches it. |
@@ -378,7 +425,7 @@ who to follow. Reopening the workspace restores your choice, including **Off**.
 
 - **Auto** follows one active agent at a time and switches to another only
   after the followed one has been quiet for 10 s or has finished.
-- **All agents**, **Claude Code**, **Codex** or **Off**.
+- **All agents**, an individual provider (including custom agents with recent sessions), or **Off**.
 - A **session**, subagents included, labelled with its title, the last file
   it touched and when.
 - When a session has subagents, its **main thread** or **one subagent** alone,
@@ -418,7 +465,7 @@ selections, the picker offers to copy the text with its file and exact ranges.
 Paste it into your existing conversation. A detected integrated CLI terminal
 can also be focused. The command never submits a prompt.
 
-`receiveHook` → agent-specific parse → `reveal()`, which waits for the open
+`receiveHook` → tool format parsing → `reveal()`, which waits for the open
 document to match what is on disk, resolves the changed line ranges, records the
 group, plays the typing animation, then highlights the final ranges. Everything
 is skipped while *follow* is off, while the user typed in the last 1.2 s, or when

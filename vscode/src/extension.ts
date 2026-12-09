@@ -1,13 +1,14 @@
 import * as vscode from "vscode";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { realpath, readFile, stat } from "node:fs/promises";
+import { realpath, readFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
-import { claudeChange, resolveEdits, FileChange, parsePatch } from "./patch";
+import { resolveEdits, FileChange, toolChanges } from "./patch";
+import { isInside, workspaceFile } from "./workspace";
 import { codexEditKey, Replay } from "./replay";
-import { CodexReplays } from "./codex-replays";
+import { CodexReplays, isCodexSource } from "./codex-replays";
 import { Playback } from "./playback";
 import { followDesktop } from "./desktop";
 import { CodexConnection } from "./codex-client";
@@ -16,7 +17,7 @@ import { activeSelection } from "./selection";
 import { Agent, Groups } from "./groups";
 import { gitSnapshot, Snapshot } from "./group-git";
 import { AgentTerminal, TerminalAgent } from "./terminal";
-import { ago, FollowTarget, MAIN, Origin, STICKY_MS, Provider, sameTarget, Tracker } from "./follow";
+import { ago, FollowTarget, MAIN, names, Origin, STICKY_MS, Provider, providerName, sameTarget, Tracker, validProvider } from "./follow";
 import { registerSendTo } from "./send-to";
 import { owlrRunner, pruneSnapshots, StructureTracker } from "./structure";
 import { MapPanel, MapSource } from "./map-panel";
@@ -59,22 +60,13 @@ async function setupAgents() {
     terminal.show();
 }
 
-function isInside(root: string, file: string): boolean {
-    const rel = path.relative(root, file);
-    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
-}
-
-async function workspaceDocument(root: string, candidate: string) {
-    const file = await realpath(candidate).catch(() => undefined);
-    if (!file || !isInside(root, file) || !(await stat(file)).isFile()) return;
-    return vscode.workspace.openTextDocument(vscode.Uri.file(file));
-}
-
 /** The file an event touches, for activity labels. Reads at most the start of a patch. */
 function eventFile(event: ReturnType<typeof JSON.parse>): string | undefined {
     if (typeof event.path === "string") return event.path;
     const input = event.input;
-    if (typeof input?.file_path === "string") return input.file_path;
+    if (typeof input?.file_path === "string") {
+        return typeof event.cwd === "string" ? path.resolve(event.cwd, input.file_path) : input.file_path;
+    }
     if (typeof input?.command === "string" && event.tool === "apply_patch") {
         const file = /^\*\*\* (?:Update|Add) File: (.+)$/m.exec(input.command.slice(0, 4096))?.[1]?.trim();
         if (file && typeof event.cwd === "string") return path.resolve(event.cwd, file);
@@ -119,6 +111,12 @@ export function activate(context: vscode.ExtensionContext) {
     });
     const running = new Map<string, () => void>();
     const folderMonitors = new Map<string, () => void>();
+    async function workspaceDocument(candidate: string) {
+        const target = await workspaceFile(candidate, folderMonitors.keys());
+        if (!target || !folderMonitors.has(target.root)) return;
+        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target.file));
+        if (folderMonitors.has(target.root)) return { doc, root: target.root };
+    }
     let watchEnabled = true;
     let watchGeneration = 0;
     // Structure snapshots per workspace root. `owlr map` runs here, in the
@@ -263,8 +261,9 @@ export function activate(context: vscode.ExtensionContext) {
             const span = event.lines;
             if (span !== null && !(Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
                 && span[0] >= 1 && span[1] >= span[0])) return;
-            const doc = await workspaceDocument(root, event.path);
-            if (!doc || doc.isDirty || !canReveal()) return;
+            const target = await workspaceDocument(event.path);
+            if (!target || target.doc.isDirty || !canReveal()) return;
+            const { doc } = target;
             clearPreview();
             const editor = event.reason === "beforeEdit" ? await playback.preview(doc)
                 : await vscode.window.showTextDocument(doc, { preview: true, preserveFocus: true });
@@ -282,29 +281,31 @@ export function activate(context: vscode.ExtensionContext) {
                 editor.setDecorations(event.reason === "read" ? readMark : intentMark, [range]);
                 editor.revealRange(range, vscode.TextEditorRevealType.InCenterIfOutsideViewport);
             }
-            log.info("Preview", event.reason, path.relative(root, doc.uri.fsPath), span && span[0] <= end ? `${span[0]}-${end}` : "");
+            log.info("Preview", event.reason, vscode.workspace.asRelativePath(doc.uri), span && span[0] <= end ? `${span[0]}-${end}` : "");
             return;
         }
-        if (event.kind === "snapshotEdit" && event.agent === "gemini" && origin.session
+        if (!origin.agent || !origin.session) return;
+        const source = providerName(origin.agent);
+        if (event.kind === "snapshotEdit"
             && typeof event.path === "string" && path.isAbsolute(event.path)
             && typeof event.before === "string" && typeof event.text === "string") {
-            await reveal(canReveal, receivedAt, root, root, [{
+            await reveal(canReveal, receivedAt, root, [{
                 path: event.path, hunks: [], added: false,
                 expectedText: event.text.replace(/^\uFEFF/, ""), before: event.before.replace(/^\uFEFF/, "")
-            }], "Gemini", origin, "gemini/" + origin.session);
+            }], source, origin, origin.agent + "/" + origin.session);
             return;
         }
         if (event.version !== 1 || event.phase !== "finished" || event.error || event.output?.success === false
             || typeof event.cwd !== "string") return;
-        const claude = event.agent === "claude-code";
-        const changes = claude ? claudeChange(event.tool, event.input, event.output)
-            : event.agent === "codex" && event.tool === "apply_patch" && typeof event.input?.command === "string"
-                ? parsePatch(event.input.command) : [];
+        const changes = toolChanges(event.tool, event.input, event.output);
         if (!changes.length) return;
         const cwd = await realpath(event.cwd);
         if (!isInside(root, cwd)) return;
-        await reveal(canReveal, receivedAt, root, cwd, changes, claude ? "Claude Code" : "Codex", origin,
-            ((claude ? undefined : event.agent_id) || event.session_id) + "/" + (event.turn_id || event.tool_use_id), event.tool_use_id);
+        let session = origin.agent + "/" + origin.session;
+        if (origin.agent === "codex") session = event.agent_id || event.session_id;
+        if (origin.agent === "claude-code") session = event.session_id;
+        await reveal(canReveal, receivedAt, cwd, changes, source, origin,
+            session + "/" + (event.turn_id || event.tool_use_id), event.tool_use_id);
     }
 
     type Choice = vscode.QuickPickItem & { target?: FollowTarget };
@@ -318,12 +319,18 @@ export function activate(context: vscode.ExtensionContext) {
             mark("all", { label: "$(eye) All agents" }),
             mark({ agent: "claude-code" }, { label: "$(account) Claude Code", description: "every session" }),
             mark({ agent: "gemini" }, { label: "$(account) Gemini", description: "Antigravity Desktop sessions" }),
-            mark({ agent: "codex" }, { label: "$(account) Codex", description: "every session" }),
-            mark("off", { label: "$(eye-closed) Off" })
+            mark({ agent: "codex" }, { label: "$(account) Codex", description: "every session" })
         ];
-        const where = (file?: string) => file ? vscode.workspace.asRelativePath(file, false) : undefined;
+        const recent = tracker.sessions();
+        const providers = new Set(recent.map(session => session.agent));
+        for (const agent of providers) {
+            if (Object.hasOwn(names, agent)) continue;
+            choices.push(mark({ agent }, { label: "$(account) " + agent, description: "every session" }));
+        }
+        choices.push(mark("off", { label: "$(eye-closed) Off" }));
+        const where = (file?: string) => file ? vscode.workspace.asRelativePath(file) : undefined;
         const icon = (active: boolean, ended?: boolean) => active ? "$(circle-filled)" : ended ? "$(pass)" : "$(circle-outline)";
-        const sessions = tracker.sessions().slice(0, 12);
+        const sessions = recent.slice(0, 12);
         if (sessions.length) choices.push({ label: "Sessions", kind: vscode.QuickPickItemKind.Separator });
         let listed = typeof current !== "object" || !current.session;
         for (const session of sessions) {
@@ -357,12 +364,13 @@ export function activate(context: vscode.ExtensionContext) {
         return choices;
     }
 
-    async function reveal(canReveal: () => boolean, receivedAt: number, root: string, cwd: string, changes: FileChange[], source: Agent, origin: Origin, group: string, itemId?: string, title?: string) {
+    async function reveal(canReveal: () => boolean, receivedAt: number, cwd: string, changes: FileChange[], source: Agent, origin: Origin, group: string, itemId?: string, title?: string) {
         for (const [index, change] of changes.entries()) {
             if (!canReveal()) return;
             const candidate = path.resolve(cwd, change.path);
-            const doc = await workspaceDocument(root, candidate);
-            if (!doc || doc.isDirty || !canReveal()) continue;
+            const target = await workspaceDocument(candidate);
+            if (!target || target.doc.isDirty || !canReveal()) continue;
+            const { doc, root } = target;
             const file = doc.uri.fsPath;
             // An open editor may still contain the pre-patch buffer when the hook fires.
             const disk = (await readFile(file, "utf8")).replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
@@ -373,16 +381,15 @@ export function activate(context: vscode.ExtensionContext) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
             if (!synced || doc.isDirty || !canReveal()) continue;
-            if (source === "Gemini" && change.expectedText !== disk) continue;
+            if (change.expectedText !== undefined && change.expectedText !== disk) continue;
             const version = doc.version;
-            const valid = () => canReveal() && !doc.isDirty && doc.version === version;
+            const valid = () => canReveal() && folderMonitors.has(root) && !doc.isDirty && doc.version === version;
             const { ranges: lines, edits, complete } = resolveEdits(change, disk);
-            if (source === "Claude Code" && (!complete || !lines.length ||
-                (change.expectedText !== undefined && change.expectedText !== disk))) continue;
+            if (change.structured && (!complete || !lines.length)) continue;
             if (source === "Codex Desktop" && !lines.length) continue;
-            const report = source === "Claude Code" || source === "Gemini" ? undefined : {
+            const report = isCodexSource(source) ? {
                 source, group, id: itemId, effect: codexEditKey(disk, edits, change.added, complete)
-            };
+            } : undefined;
             const previous = report && codexReplays.match(doc, report);
             if (previous) {
                 if (source === "Codex Desktop") groups.record(group, title, source, previous);
@@ -463,7 +470,7 @@ export function activate(context: vscode.ExtensionContext) {
             return accepted;
         }, (change, thread, group, itemId, title) => {
             const origin = origins.fromThread(thread);
-            enqueue(origin, () => stopped, true, (valid, receivedAt) => reveal(valid, receivedAt, root, root, [change], "Codex Desktop", origin, group, itemId, title));
+            enqueue(origin, () => stopped, true, (valid, receivedAt) => reveal(valid, receivedAt, root, [change], "Codex Desktop", origin, group, itemId, title));
         }, message => log.warn(message), () => tracker.sessions().filter(s => s.agent === "codex").flatMap(s =>
             s.threads.filter(t => t.subagent !== MAIN && (!t.ended || Date.now() - t.seen <= 30_000))
                 .flatMap(t => {
@@ -486,7 +493,14 @@ export function activate(context: vscode.ExtensionContext) {
         }
         folderMonitors.set(root, updateMonitor);
         updateMonitor();
-        running.set(key, () => { stopped = true; stopMonitor(); client.dispose(); reader.close(); child.stdin.end(); });
+        running.set(key, () => {
+            stopped = true;
+            folderMonitors.delete(root);
+            stopMonitor();
+            client.dispose();
+            reader.close();
+            child.stdin.end();
+        });
         let frames = Promise.resolve();
         reader.on("line", (frame: string) => {
             if (frame.startsWith("TERM ") && !stopped) {
@@ -519,7 +533,7 @@ export function activate(context: vscode.ExtensionContext) {
                 const event = JSON.parse(frame);
                 if (event?.version !== 1) return;
                 const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
-                const agent = event.agent === "codex" || event.agent === "claude-code" || event.agent === "gemini" ? event.agent as Provider : undefined;
+                const agent = validProvider(event.agent) ? event.agent : undefined;
                 const origin = agent === "codex" ? await origins.frame(event)
                     : { agent, session: text(event.session_id), subagent: text(event.agent_id), kind: undefined, title: undefined };
                 if (stopped || disposed || watchAtReceipt !== watchGeneration) return;
@@ -535,7 +549,12 @@ export function activate(context: vscode.ExtensionContext) {
                 observe(origin, details);
                 if (received === generation) {
                     if (agent === "codex" && origin.subagent) event.agent_id = origin.subagent;
-                    enqueue(origin, () => stopped, event.kind !== "preview", (valid, receivedAt) => receiveHook(root, event, origin, valid, receivedAt));
+                    const preview = event.tool === "Read" && event.phase === "finished" && !event.error
+                        && event.output?.success !== false && typeof event.cwd === "string" && isInside(root, event.cwd)
+                        && typeof event.input?.file_path === "string";
+                    const activity = preview ? { version: 1, kind: "preview", reason: "read", path: details.file, lines: null } : event;
+                    enqueue(origin, () => stopped, activity.kind !== "preview",
+                        (valid, receivedAt) => receiveHook(root, activity, origin, valid, receivedAt));
                 }
             }).catch(error => log.warn(String(error)));
         });

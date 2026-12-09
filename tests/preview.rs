@@ -60,12 +60,27 @@ fn read_reports_only_returned_lines_and_edit_preview_preserves_the_file() {
             .stdout
             .is_empty()
     );
+    let custom = Command::new(exe)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("OWLR_EDITOR", "vscode")
+        .env("OWLR_AGENT", "example-ai")
+        .env("OWLR_SESSION_ID", "custom-session")
+        .env("CODEX_THREAD_ID", "inherited")
+        .current_dir(&root)
+        .args(["preview", name])
+        .output()
+        .unwrap();
+    assert!(custom.status.success());
     drop(listener.stdin.take());
     assert!(listener.wait().unwrap().success());
     let events: Vec<Value> = frames
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[3]["agent"], "example-ai");
+    assert_eq!(events[3]["session_id"], "custom-session");
+    assert!(events[3].get("thread_id").is_none());
     for (event, (thread, reason, range)) in events.iter().zip([
         ("child-a", "read", serde_json::json!([2, 3])),
         ("child-b", "beforeEdit", serde_json::json!([1, 2])),

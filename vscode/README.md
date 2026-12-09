@@ -24,14 +24,15 @@ and every prompt becomes one group of changes you can review later.
 1. Install the extension.
 2. Run **Owlr AI: Set Up Agents** from the Command Palette, or click
    **Set Up Agents** in the notification. It installs the `owlr` CLI and runs
-   its guided setup, which adds the hooks and the skill to Claude Code and Codex.
+   its guided setup. Select Claude Code or Codex to install their hooks and skill,
+   or Antigravity Desktop to configure its MCP server and file hooks.
 3. Open your project, start a new agent session there and ask for a change.
 
 ![owlr init finds Claude Code and Codex and installs their hooks](https://raw.githubusercontent.com/JJordan0C/owlr-ai/main/docs/init.gif)
 
 ## Requirements
 
-- **Claude Code** and/or **Codex** (CLI or Desktop).
+- **Claude Code**, **Codex** (CLI or Desktop), or **Antigravity Desktop** with Gemini.
 - **Windows x64**: the CLI ships with the extension.
 - **macOS and Linux**: install the CLI from source with
   `cargo install --locked --git https://github.com/JJordan0C/owlr-ai`, then

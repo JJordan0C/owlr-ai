@@ -52,6 +52,14 @@ fn delivers_agent_events_as_single_frames() {
             "started",
         ),
         (
+            "example-ai",
+            "PostToolUse",
+            "Edit",
+            json!({"file_path": "../other/main.rs"}),
+            "edit",
+            "finished",
+        ),
+        (
             "codex",
             "PostToolUse",
             "Bash",
