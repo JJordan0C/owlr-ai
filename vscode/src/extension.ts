@@ -1,8 +1,6 @@
 import * as vscode from "vscode";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
 import { realpath, readFile } from "node:fs/promises";
-import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { resolveEdits, FileChange, toolChanges } from "./patch";
@@ -17,14 +15,17 @@ import { activeSelection } from "./selection";
 import { Agent, Groups } from "./groups";
 import { gitSnapshot, Snapshot } from "./group-git";
 import { AgentTerminal, TerminalAgent } from "./terminal";
-import { ago, FollowTarget, MAIN, names, Origin, STICKY_MS, Provider, providerName, sameTarget, Tracker, validProvider } from "./follow";
+import { ago, defaultFollow, FollowTarget, MAIN, names, Origin, projectFollow, STICKY_MS, providerName, sameTarget, Tracker, validProvider } from "./follow";
+import type { OwlStatus } from "./startup";
 import { registerSendTo } from "./send-to";
 import { owlrRunner, pruneSnapshots, StructureTracker } from "./structure";
 import { MapPanel, MapSource } from "./map-panel";
 import { MapModel } from "./map-layout";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { bundledInstaller, installedCli, resolveCli } from "./cli";
+import { resolveCli } from "./cli";
+import { registerCli } from "./cli-setup";
+import { Controls } from "./controls";
 import { watchVsCodeSetting } from "./watch";
 
 /** An edit received this long ago is shown as a result: the agent has moved on. */
@@ -38,26 +39,6 @@ let extensionPath = "";
 
 function owlrExecutable() {
     return resolveCli(extensionPath);
-}
-
-/** Install the CLI where hooks can find it, then run its guided setup in a terminal. */
-async function setupAgents() {
-    const installer = bundledInstaller(extensionPath);
-    if (installer) {
-        const failure = await vscode.window.withProgress(
-            { location: vscode.ProgressLocation.Notification, title: "Owlr AI: installing the CLI…" },
-            () => new Promise<string | undefined>(resolve => execFile(installer, ["/quiet"], { windowsHide: true, timeout: 60_000 },
-                (error, _stdout, stderr) => resolve(error ? (stderr.trim() || error.message) : undefined))));
-        if (failure) {
-            void vscode.window.showErrorMessage(`Owlr AI could not install the CLI: ${failure}`);
-            return;
-        }
-    }
-    const installed = installedCli();
-    // Run the installed binary by path: a terminal opened now may not see the updated PATH yet.
-    const cli = existsSync(installed) ? installed : owlrExecutable();
-    const terminal = vscode.window.createTerminal({ name: "Owlr AI setup", shellPath: cli, shellArgs: ["init"] });
-    terminal.show();
 }
 
 /** The file an event touches, for activity labels. Reads at most the start of a patch. */
@@ -85,22 +66,13 @@ function previewMark(accent: string) {
     });
 }
 
-export function activate(context: vscode.ExtensionContext) {
+export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     extensionPath = context.extensionPath;
-    context.subscriptions.push(vscode.commands.registerCommand("owlr.setup", setupAgents));
-    // Offer setup once, when the Windows package can install the CLI and nothing is installed yet.
-    if (bundledInstaller(extensionPath) && !existsSync(installedCli()) && !context.globalState.get("owlr.setupOffered")) {
-        void context.globalState.update("owlr.setupOffered", true);
-        void vscode.window.showInformationMessage(
-            "Owlr AI follows Claude Code and Codex once their hooks are set up.", "Set Up Agents")
-            .then(choice => { if (choice) void setupAgents(); });
-    }
     registerSendTo(context);
     void vscode.commands.executeCommand("setContext", "owlr.active", true);
     const log = vscode.window.createOutputChannel("Owlr AI", { log: true });
     const playback = new Playback(log);
     const groups = new Groups(context.workspaceState);
-    const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right);
     const mark = vscode.window.createTextEditorDecorationType({
         isWholeLine: true,
         backgroundColor: new vscode.ThemeColor("diffEditor.insertedLineBackground"),
@@ -167,6 +139,7 @@ export function activate(context: vscode.ExtensionContext) {
         async refresh(root) { await structures.get(root)?.tracker.flush(); }
     };
     const ready = new Set<string>();
+    const starting = new Set(vscode.workspace.workspaceFolders?.filter(f => f.uri.scheme === "file").map(f => f.uri.toString()));
     const readMark = previewMark("editorInfo.foreground");
     const intentMark = previewMark("editorWarning.foreground");
     let previewEditor: vscode.TextEditor | undefined;
@@ -177,10 +150,14 @@ export function activate(context: vscode.ExtensionContext) {
         previewEditor = undefined;
         previewDocument = undefined;
     }
-    const tracker = new Tracker(
-        context.workspaceState.get<FollowTarget>("followTarget", context.workspaceState.get("follow", false) ? "all" : "off"),
-        context.workspaceState.get("followActivity"));
-    let lastOn: FollowTarget = tracker.target === "off" ? "all" : tracker.target;
+    function readDefault() {
+        return defaultFollow(vscode.workspace.getConfiguration("owlr").get<string>("defaultFollow", "off"));
+    }
+    let globalTarget = readDefault();
+    let localTarget = projectFollow(context.workspaceState.get<FollowTarget | "all">("followTarget"),
+        context.workspaceState.get<boolean>("follow"));
+    const tracker = new Tracker(localTarget ?? globalTarget, context.workspaceState.get("followActivity"));
+    let lastOn: FollowTarget = tracker.target === "off" ? "auto" : tracker.target;
     let generation = 0;
     let lastTyped = 0;
     let disposed = false;
@@ -190,38 +167,18 @@ export function activate(context: vscode.ExtensionContext) {
     // The status changes on events and when activity ages out. One timer, armed
     // only while something can still expire: an idle editor runs no code.
     let statusTimer: NodeJS.Timeout | undefined;
-    let statusKey = "";
+    const controls = new Controls(context, followChoices, setFollow, status,
+        enabled => editorWatch.set(owlrExecutable(), enabled));
+    registerCli(context, () => controls.checkCli());
     function updateStatus() {
-        if (!watchEnabled) {
-            clearTimeout(statusTimer);
-            statusKey = "";
-            status.text = "$(eye-closed) Watch off";
-            status.tooltip = "VS Code monitoring is off. Resume with owlr watch vscode on.";
-            status.show();
-            return;
-        }
         const now = Date.now();
         const target = tracker.target;
-        const icon = target === "off" ? "eye-closed" : ready.size ? "eye" : "circle-slash";
-        const lock = tracker.locked(now);
-        const hidden = tracker.hidden(now);
-        const name = target === "auto" && lock ? "Auto · " + describe(lock) : tracker.describe(target);
-        const text = `$(${icon}) ${name}` + (hidden.length ? (target === "off" ? ` · ${hidden.length} active` : ` +${hidden.length}`) : "");
-        const tooltip = (ready.size ? "" : "Listener unavailable. ") + (hidden.length
-            ? `${target === "off" ? "Active" : "Also active, not followed"}: ${hidden.map(describe).join(", ")}. `
-            : "") + "Choose which agent, session or subagent to follow";
-        if (text + tooltip !== statusKey) {
-            statusKey = text + tooltip;
-            status.text = text;
-            status.tooltip = tooltip;
-            status.show();
-        }
+        controls.update({ connected: ready.size, folders: vscode.workspace.workspaceFolders?.length ?? 0,
+            starting: starting.size > 0, editor: watchEnabled, current: target, name: tracker.describe(target),
+            defaultTarget: globalTarget, inherited: localTarget === undefined });
         clearTimeout(statusTimer);
         const next = disposed ? undefined : tracker.nextChange(now);
         statusTimer = next === undefined ? undefined : setTimeout(updateStatus, next);
-    }
-    function describe(entry: { agent: Provider; session: string; subagent: string }) {
-        return entry.subagent === MAIN ? tracker.sessionName(entry.agent, entry.session) : tracker.describe(entry);
     }
     // Activity survives a window reload, written at most every few seconds.
     let saveTimer: NodeJS.Timeout | undefined;
@@ -316,13 +273,14 @@ export function activate(context: vscode.ExtensionContext) {
             ({ ...item, target, description: [sameTarget(current, target) ? "Current" : "", item.description].filter(Boolean).join(" · ") });
         const choices: Choice[] = [
             mark("auto", { label: "$(sparkle) Auto", description: `one active agent at a time, switches after ${STICKY_MS / 1000}s of quiet` }),
-            mark("all", { label: "$(eye) All agents" }),
             mark({ agent: "claude-code" }, { label: "$(account) Claude Code", description: "every session" }),
             mark({ agent: "gemini" }, { label: "$(account) Gemini", description: "Antigravity Desktop sessions" }),
             mark({ agent: "codex" }, { label: "$(account) Codex", description: "every session" })
         ];
         const recent = tracker.sessions();
         const providers = new Set(recent.map(session => session.agent));
+        if (typeof globalTarget === "object") providers.add(globalTarget.agent);
+        if (typeof current === "object") providers.add(current.agent);
         for (const agent of providers) {
             if (Object.hasOwn(names, agent)) continue;
             choices.push(mark({ agent }, { label: "$(account) " + agent, description: "every session" }));
@@ -517,7 +475,7 @@ export function activate(context: vscode.ExtensionContext) {
                 })).catch(error => log.warn(String(error)));
                 return;
             }
-            if (frame === '{"ready":true}') { ready.add(key); updateStatus(); return; }
+            if (frame === '{"ready":true}') { starting.delete(key); ready.add(key); updateStatus(); return; }
             // Selection queries must also work while playback is paused or queued.
             if (frame.startsWith('{"kind":"selectionRequest","request":')) {
                 const { request } = JSON.parse(frame);
@@ -568,6 +526,7 @@ export function activate(context: vscode.ExtensionContext) {
             client.dispose();
             terminals.forEach(t => t.dispose());
             running.delete(key);
+            starting.delete(key);
             ready.delete(key);
             if (!disposed) updateStatus();
         });
@@ -586,7 +545,10 @@ export function activate(context: vscode.ExtensionContext) {
         void tracker.start();
     }
     function startFolder(folder: vscode.WorkspaceFolder) {
-        void start(folder).catch(e => log.error(String(e)));
+        void start(folder).catch(e => {
+            log.error(String(e));
+            if (starting.delete(folder.uri.toString()) && !disposed) updateStatus();
+        });
     }
     function cancelPlayback() {
         generation++;
@@ -596,15 +558,23 @@ export function activate(context: vscode.ExtensionContext) {
         if (previous) queue = queue.then(() => playback.closePreview(previous)).catch(e => log.warn(String(e)));
         vscode.window.visibleTextEditors.forEach(editor => editor.setDecorations(mark, []));
     }
-    async function setFollow(target: FollowTarget) {
-        tracker.setTarget(target);
-        if (target !== "off") lastOn = target;
-        cancelPlayback();
-        if (target !== "off") vscode.workspace.workspaceFolders?.forEach(startFolder);
+    function applyFollow() {
+        const target = localTarget ?? globalTarget;
+        if (!sameTarget(target, tracker.target)) {
+            tracker.setTarget(target);
+            if (target !== "off") lastOn = target;
+            cancelPlayback();
+            if (target !== "off") vscode.workspace.workspaceFolders?.forEach(startFolder);
+        }
         updateStatus();
-        await context.workspaceState.update("followTarget", target);
     }
-    status.command = "owlr.chooseFollow";
+    async function setFollow(target: FollowTarget | undefined) {
+        localTarget = target;
+        applyFollow();
+        const writes = [context.workspaceState.update("followTarget", target)];
+        if (target === undefined) writes.push(context.workspaceState.update("follow", undefined));
+        await Promise.all(writes);
+    }
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => {
         if (doc.uri.scheme !== "file") return;
         for (const [root, { tracker }] of structures) if (isInside(root, doc.uri.fsPath)) tracker.userSave();
@@ -612,19 +582,28 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand("owlr.showMap", () => MapPanel.show(context.extensionUri, mapSource)),
     groups.onDidChangeTreeData(() => void MapPanel.current?.update()),
     { dispose: () => MapPanel.current?.dispose() });
-    context.subscriptions.push(mark, readMark, intentMark, status, playback, groups, log,
-        vscode.commands.registerCommand(status.command, async () => {
+    context.subscriptions.push(mark, readMark, intentMark, playback, groups, log,
+        vscode.commands.registerCommand("owlr.chooseFollow", async () => {
             const item = await vscode.window.showQuickPick(followChoices(),
                 { title: "Follow an agent, session or subagent", matchOnDescription: true, matchOnDetail: true });
             if (item?.target) await setFollow(item.target);
         }),
         vscode.commands.registerCommand("owlr.toggleFollow", () => setFollow(tracker.target === "off" ? lastOn : "off")),
+        vscode.workspace.onDidChangeConfiguration(event => {
+            if (!event.affectsConfiguration("owlr.defaultFollow")) return;
+            globalTarget = readDefault();
+            applyFollow();
+        }),
         vscode.workspace.onDidChangeTextDocument(e => {
             if (e.contentChanges.length && e.document.isDirty && e.document === vscode.window.activeTextEditor?.document) lastTyped = Date.now();
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(e => {
-            e.removed.forEach(folder => running.get(folder.uri.toString())?.());
+            e.removed.forEach(folder => {
+                starting.delete(folder.uri.toString());
+                running.get(folder.uri.toString())?.();
+            });
             e.added.forEach(startFolder);
+            updateStatus();
         }),
         { dispose() {
             disposed = true;
@@ -633,14 +612,15 @@ export function activate(context: vscode.ExtensionContext) {
             for (const stop of running.values()) stop();
         } }
     );
-    context.subscriptions.push(watchVsCodeSetting(enabled => {
+    const editorWatch = watchVsCodeSetting(enabled => {
         if (enabled === watchEnabled) return;
         watchEnabled = enabled;
         watchGeneration++;
         if (!enabled) cancelPlayback();
         for (const update of folderMonitors.values()) update();
         updateStatus();
-    }));
+    });
+    context.subscriptions.push(editorWatch);
     updateStatus();
     vscode.workspace.workspaceFolders?.forEach(startFolder);
 }

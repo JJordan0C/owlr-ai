@@ -5,7 +5,7 @@ export const MAIN = "main";
  * `subagent` narrows a session to its main thread (MAIN) or to one subagent;
  * without it the whole session is followed, subagents included.
  */
-export type FollowTarget = "all" | "off" | "auto" | { agent: Provider; session?: string; subagent?: string };
+export type FollowTarget = "off" | "auto" | { agent: Provider; session?: string; subagent?: string };
 export type Origin = { agent?: Provider; session?: string; subagent?: string; sessionOnly?: boolean };
 export const names: Record<string, "Codex" | "Claude Code" | "Gemini"> = {
     codex: "Codex", "claude-code": "Claude Code", gemini: "Gemini"
@@ -17,6 +17,16 @@ export function validProvider(value: unknown): value is Provider {
 
 export function providerName(agent: Provider) {
     return Object.hasOwn(names, agent) ? names[agent] : agent;
+}
+
+export function defaultFollow(value: unknown): FollowTarget {
+    const id = typeof value === "string" && value.startsWith("agent:") ? value.slice(6) : undefined;
+    return validProvider(id) ? { agent: id } : value === "auto" ? "auto" : "off";
+}
+
+export function projectFollow(saved: FollowTarget | "all" | undefined, legacy?: boolean): FollowTarget | undefined {
+    if (saved !== undefined) return saved === "all" ? "auto" : saved;
+    return legacy === undefined ? undefined : legacy ? "auto" : "off";
 }
 
 export type Activity = {
@@ -42,7 +52,6 @@ const SAVED_MS = 24 * 60 * 60_000;
 const keyOf = (agent: Provider, session: string, subagent = MAIN) => agent + "/" + session + "/" + subagent;
 
 export function matches(target: FollowTarget, agent?: Provider, session?: string, subagent?: string) {
-    if (target === "all") return true;
     if (target === "off" || target === "auto") return false;
     return target.agent === agent && (target.session === undefined || target.session === session)
         && (target.subagent === undefined || target.subagent === (subagent ?? MAIN));
@@ -69,7 +78,11 @@ export class Tracker {
     private readonly entries = new Map<string, Activity>();
     private lock?: { key: string; seen: number };
 
-    constructor(public target: FollowTarget, saved: unknown = [], now = Date.now()) {
+    target: FollowTarget;
+
+    constructor(target: FollowTarget | "all", saved: unknown = [], now = Date.now()) {
+        // Older workspaces stored "all" before Auto became the only multi-provider mode.
+        this.target = target === "all" ? "auto" : target;
         if (!Array.isArray(saved)) return;
         const text = (value: unknown) => typeof value === "string" ? value : undefined;
         const rows = saved.filter(row => row && validProvider(row.agent)
@@ -141,7 +154,7 @@ export class Tracker {
         const lock = this.locked(now);
         const rows: Activity[] = [];
         for (const entry of this.entries.values()) {
-            if (!this.active(entry, now) || this.target === "all") continue;
+            if (!this.active(entry, now)) continue;
             if (this.target === "auto" ? lock && lock !== entry : !matches(this.target, entry.agent, entry.session, entry.subagent)) rows.push(entry);
         }
         return rows;
@@ -152,7 +165,7 @@ export class Tracker {
         let next = Infinity;
         const lock = this.locked(now);
         if (lock) next = this.lock!.seen + STICKY_MS - now;
-        if (this.target !== "all") for (const entry of this.entries.values()) {
+        for (const entry of this.entries.values()) {
             if (this.active(entry, now)) next = Math.min(next, entry.seen + ACTIVE_MS - now);
         }
         return next === Infinity ? undefined : Math.max(next, 0) + 50;
@@ -205,7 +218,6 @@ export class Tracker {
     }
 
     describe(target: FollowTarget) {
-        if (target === "all") return "All agents";
         if (target === "off") return "Off";
         if (target === "auto") return "Auto";
         if (!target.session) return providerName(target.agent);

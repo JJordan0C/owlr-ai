@@ -1,9 +1,9 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { matches, Tracker, MAIN, STICKY_MS, ACTIVE_MS } = require("../out/follow");
+const { defaultFollow, projectFollow, matches, Tracker, MAIN, STICKY_MS, ACTIVE_MS } = require("../out/follow");
 
 test("the playback cursor identifies the writer by name and provider", () => {
-    const tracker = new Tracker("all");
+    const tracker = new Tracker("auto");
     const codex = { agent: "codex", session: "s", subagent: "child-a" };
     const claude = { agent: "claude-code", session: "s", subagent: "child-b" };
     tracker.observe(codex, { kind: "default", title: "anteprima_hook" });
@@ -22,7 +22,7 @@ test("follow filters distinguish simultaneous sessions and unattributed legacy p
     assert.ok(!matches(target, "codex"));
     assert.ok(!matches({ agent: "codex" }));
     assert.ok(matches({ agent: "codex" }, "codex", "two"));
-    assert.ok(matches("all"));
+    assert.ok(!matches("auto"));
     assert.ok(!matches("off", "codex", "one"));
 });
 
@@ -39,6 +39,18 @@ test("a session target includes its subagents, a thread target only that thread"
     assert.ok(!matches(sub, "claude-code", "s"));
 });
 
+test("legacy all restores as Auto without changing explicit targets or turning on Off", () => {
+    const tracker = new Tracker("all");
+    assert.equal(tracker.target, "auto");
+    assert.equal(tracker.describe(tracker.target), "Auto");
+    assert.ok(tracker.accept({ agent: "codex", session: "a" }, 0));
+    assert.ok(!tracker.accept({ agent: "claude-code", session: "b" }, 1));
+    assert.equal(tracker.describe(tracker.target), "Auto");
+    assert.equal(new Tracker("off").target, "off");
+    const agent = { agent: "codex", session: "a" };
+    assert.deepEqual(new Tracker(agent).target, agent);
+});
+
 test("auto follows one agent until it is quiet, and frees the lock when it stops", () => {
     const t = new Tracker("auto");
     const a = { agent: "claude-code", session: "s", subagent: "a1" };
@@ -51,8 +63,9 @@ test("auto follows one agent until it is quiet, and frees the lock when it stops
     assert.ok(t.accept(b, 5000 + STICKY_MS));
     t.observe(b, { ended: true }, 5000 + STICKY_MS + 1);
     assert.ok(t.accept(a, 5000 + STICKY_MS + 2), "a stopped subagent releases the lock at once");
-    t.setTarget("all");
-    assert.equal(t.locked(), undefined);
+    t.setTarget("off");
+    t.setTarget("auto");
+    assert.ok(t.accept(b, 5000 + STICKY_MS + 3));
 });
 
 test("hidden lists active agents the target leaves out, and the status timer stops when idle", () => {
@@ -64,7 +77,7 @@ test("hidden lists active agents the target leaves out, and the status timer sto
     assert.equal(t.hidden(200 + ACTIVE_MS).length, 0);
     assert.ok(t.nextChange(300) > 0);
     assert.equal(t.nextChange(200 + ACTIVE_MS), undefined);
-    t.setTarget("all");
+    t.setTarget("auto");
     assert.equal(t.hidden(300).length, 0);
     t.endSession("codex", "c");
     t.setTarget("off");
@@ -72,7 +85,7 @@ test("hidden lists active agents the target leaves out, and the status timer sto
 });
 
 test("sessions group threads, names use titles, and saved activity is bounded and sanitized", () => {
-    const t = new Tracker("all");
+    const t = new Tracker("auto");
     t.observe({ agent: "claude-code", session: "session-1" }, { title: "Refactor hook" }, 10);
     t.observe({ agent: "claude-code", session: "session-1", subagent: "a1b2c3d4e5" }, { kind: "Explore", title: "Find parser" }, 20);
     const [session] = t.sessions();
@@ -83,8 +96,23 @@ test("sessions group threads, names use titles, and saved activity is bounded an
     assert.equal(t.sessions().length, 64);
     const saved = t.saved();
     assert.equal(saved.length, 32);
-    const restored = new Tracker("all", [...saved, { agent: "evil", session: "x", subagent: MAIN, seen: 1 }, null], 200);
+    const restored = new Tracker("auto", [...saved, { agent: "evil", session: "x", subagent: MAIN, seen: 1 }, null], 200);
     assert.equal(restored.sessions().length, 32);
-    assert.equal(new Tracker("all", saved, 200 + 25 * 3600_000).sessions().length, 0);
-    assert.equal(new Tracker("all", "garbage").sessions().length, 0);
+    assert.equal(new Tracker("auto", saved, 200 + 25 * 3600_000).sessions().length, 0);
+    assert.equal(new Tracker("auto", "garbage").sessions().length, 0);
+});
+
+test("projects inherit only without an explicit mode, including legacy choices", () => {
+    const target = { agent: "custom", session: "s" };
+    assert.equal(projectFollow(undefined), undefined);
+    assert.equal(projectFollow(undefined, false), "off");
+    assert.equal(projectFollow(undefined, true), "auto");
+    assert.equal(projectFollow("all"), "auto");
+    assert.equal(projectFollow("off", true), "off");
+    assert.equal(projectFollow(target), target);
+    assert.equal(defaultFollow("auto"), "auto");
+    assert.deepEqual(defaultFollow("agent:custom-1"), { agent: "custom-1" });
+    for (const value of ["off", "agent:", "agent:codex/session", null, 5]) {
+        assert.equal(defaultFollow(value), "off");
+    }
 });

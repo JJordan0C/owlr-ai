@@ -4,7 +4,30 @@ const { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, rmSync } = require("n
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { once, EventEmitter } = require("node:events");
-const { watchVsCodeSetting } = require("../out/watch");
+const { watchVsCodeSetting, watchSetting } = require("../out/watch");
+
+test("the panel observes terminal watch independently from editor watch", async t => {
+    const home = mkdtempSync(path.join(tmpdir(), "owlr-terminal-watch-"));
+    const dir = path.join(home, ".owlr");
+    mkdirSync(dir);
+    writeFileSync(path.join(dir, "vscode-watch.off"), "");
+    const marker = path.join(dir, "terminal-watch.off");
+    const events = new EventEmitter();
+    const states = [];
+    const sub = watchSetting("terminal", enabled => {
+        states.push(enabled);
+        events.emit("change");
+    }, home);
+    const timer = setTimeout(() => events.emit("error", Error("watch timeout")), 5000);
+    t.after(() => { clearTimeout(timer); sub.dispose(); rmSync(home, { recursive: true, force: true }); });
+    const paused = once(events, "change");
+    writeFileSync(marker, "");
+    await paused;
+    const resumed = once(events, "change");
+    unlinkSync(marker);
+    await resumed;
+    assert.deepEqual(states, [true, false, true]);
+});
 
 test("the extension loads a saved pause and observes user switches while open", async t => {
     const home = mkdtempSync(path.join(tmpdir(), "owlr-watch-"));
@@ -35,4 +58,35 @@ test("the extension loads a saved pause and observes user switches while open", 
     writeFileSync(marker, "");
     assert.deepEqual(await paused, [false]);
     assert.deepEqual(states, [false, true, false]);
+});
+
+test("switches call the CLI and confirm the resulting marker before reporting success", async t => {
+    const home = mkdtempSync(path.join(tmpdir(), "owlr-switch-"));
+    const dir = path.join(home, ".owlr");
+    mkdirSync(dir);
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    for (const target of ["terminal", "vscode"]) {
+        const events = [];
+        const sub = watchSetting(target, enabled => events.push(enabled), home);
+        const marker = path.join(dir, target + "-watch.off");
+        const exec = t.mock.method(require("node:child_process"), "execFile", (file, args, opts, done) => {
+            assert.equal(file, "owlr");
+            assert.deepEqual(args.slice(0, 2), ["watch", target]);
+            if (args[2] === "on") unlinkSync(marker);
+            else writeFileSync(marker, "");
+            done(null, "", "");
+        });
+        try {
+            await sub.set("owlr", false);
+            await sub.set("owlr", true);
+            exec.mock.mockImplementationOnce((file, args, opts, done) => done(null, "", ""));
+            await assert.rejects(sub.set("owlr", false), /did not change/);
+            exec.mock.mockImplementationOnce((file, args, opts, done) => done(Error("failed"), "", "denied"));
+            await assert.rejects(sub.set("owlr", false), /denied/);
+            assert.deepEqual(events, [true, false, true]);
+        } finally {
+            exec.mock.restore();
+            sub.dispose();
+        }
+    }
 });

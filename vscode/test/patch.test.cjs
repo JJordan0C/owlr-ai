@@ -1,6 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { parsePatch, changedLines, claudeChange, desktopUpdate, resolveEdits } = require("../out/patch");
+const { parsePatch, claudeChange, desktopUpdate, resolveEdits } = require("../out/patch");
+const changedLines = (file, text) => resolveEdits(file, text).ranges;
 const { Replay } = require("../out/replay");
 
 test("Claude Edit and Write events replay the reported file changes", () => {

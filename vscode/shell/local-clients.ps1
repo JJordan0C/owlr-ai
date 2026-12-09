@@ -10,6 +10,12 @@ foreach ($name in 'OpenAI.Codex','Claude') {
     if ($open) { "$name Desktop open" } elseif ($pkg) { "$name Desktop installed" }
 }
 
+if (Get-Process -Name Antigravity -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0) {
+    'Antigravity Desktop open'
+} elseif (Test-Path -LiteralPath "$env:LOCALAPPDATA\Programs\antigravity\Antigravity.exe") {
+    'Antigravity Desktop installed'
+}
+
 # Background app servers and the desktop apps' bundled CLI workers have no interactive prompt.
 $agents = Get-CimInstance Win32_Process -Filter "Name = 'codex.exe' OR Name = 'claude.exe'" -ErrorAction SilentlyContinue
 foreach ($agent in $agents) {

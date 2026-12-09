@@ -18,7 +18,7 @@ every prompt becomes one group of changes you can review later.
 - **Live replay.** Each edit is replayed in VS Code with a caret tagged with
   the agent's name: orange for Claude Code, blue for Codex. Pause it, speed it
   up or skip to the result.
-- **One prompt, one group.** The **Owlr AI** view files every change under its
+- **One prompt, one group.** The **Last AI Changes** view files every change under its
   session and prompt, then links each group to the commit that contains it.
 - **Agent commands you can see.** `owlr run` executes the agent's shell
   commands in a visible terminal tab, in VS Code or in Windows Terminal when
@@ -44,9 +44,14 @@ You need Claude Code, Codex or Antigravity Desktop with Gemini.
    ```
 
 2. Set up your agents:
-   - **Windows x64**: run **Owlr AI: Set Up Agents** from the Command Palette
-     (the extension also offers it on first start). It installs the `owlr` CLI
-     into `~/.cargo/bin`, adds it to your PATH and runs `owlr init`.
+   - **Windows x64**: open a trusted project in VS Code or Cursor, then open a
+     new integrated terminal and run `owlr --version`. The bundled CLI works
+     even if you dismiss the installation prompt. Choose **Install CLI Globally**
+     to use it in new external terminals too, or **Install & Set Up Agents**
+     to also run `owlr init`. Both choices install the CLI for your Windows
+     account and add its folder to your user PATH. You can run **Owlr AI:
+     Install CLI Globally** or **Owlr AI: Set Up Agents** later from the
+     Command Palette.
    - **macOS and Linux**: install the CLI with a stable Rust toolchain, then
      run the setup:
 
@@ -62,13 +67,13 @@ You need Claude Code, Codex or Antigravity Desktop with Gemini.
 
 Select your agents in the setup prompt. For Codex, review the hooks in
 `/hooks` or **Settings > Hooks**. Open your project folder in VS Code,
-click the Owlr eye in the status bar and choose **Auto**. Start a new agent
+click **Owlr AI (Off)** in the status bar and choose **Auto**. Start a new agent
 session in that folder and ask for an edit. Run `owlr status` there to check
 the bridge connection and both watch settings.
 
 If you previously used the local `owlr-local.owlr` build, keep only
 `JJordan0C.owlr` enabled and run **Developer: Reload Window**. On Windows x64,
-run **Owlr AI: Set Up Agents** again if `owlr status` omits the watch settings.
+run **Owlr AI: Install CLI Globally** to update the CLI if `owlr status` omits the watch settings.
 
 ### Build from source
 
@@ -276,7 +281,7 @@ Select Gemini's project in **Last AI Changes**. Successful `edit_file` and
 `write_file` changes are grouped by conversation. A successful `read_file`
 opens an editor preview and highlights the requested lines when provided.
 To follow reads and typing, open the
-project in an IDE with the Owlr AI extension and select **All agents**, **Auto**
+project in an IDE with the Owlr AI extension and select **Auto**
 or **Gemini** in the follow menu. A request from Antigravity Desktop prefers
 Antigravity IDE. Codex and Claude Code prefer VS Code. When only one IDE has
 the project open it receives the replay. Automatic replay never launches an IDE.
@@ -369,7 +374,7 @@ as `api/cart`. The findings so far are `layer-violation` (a package that
 serves pages imports a database client) and `orphan-page` (no link leads to
 the page). graphify and codebase-memory are not read yet.
 
-In VS Code, each change group in **Owlr AI** gets a **Structure** node with
+In VS Code, each change group in **Last AI Changes** gets a **Structure** node with
 what its prompt did to the project, for example `+1 page, new layer-violation`.
 A group with a new high-severity finding shows a warning icon. The extension
 takes a snapshot when the folder opens and another once an agent's edits have
@@ -383,7 +388,7 @@ storage, one file per distinct structure, and are deleted with their groups.
 Turn it off with `owlr.structureSnapshots`. An `owlr` build without `map`
 disables it with a note in the Owlr AI output channel.
 
-**Owlr AI: Show Project Map** (the hierarchy icon in the Owlr AI view) opens
+**Owlr AI: Show Project Map** (the hierarchy icon in the **Last AI Changes** view) opens
 the map in a panel with four views: **Architecture** (modules grouped by
 package, the database, HTTP calls between packages), **Data** (tables,
 columns, relations and enums), **Pages** (the links between pages, the
@@ -408,7 +413,7 @@ the map lab (`../owlr-map-lab`, or `OWLR_MAP_LAB`) and is skipped without it.
 | `patch.ts` | Turns Claude `structuredPatch`, Codex `*** Begin Patch` and Codex Desktop unified diffs into `FileChange` → `LineEdit[]`, resolved against the file on disk. |
 | `replay.ts` | Reconstructs the *pre-edit* text from the final text plus the edits, then yields it back character by character; deleted whole lines are selected, then removed at once. Pure, fully unit-tested. |
 | `playback.ts` | Drives the replay in a read-only virtual document (`owlr-playback:` scheme), with a caret tagged with the agent name and the speed/pause/skip status-bar buttons. |
-| `groups.ts` | The **Owlr AI** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser and *Collect Open Tabs*. |
+| `groups.ts` | The **Last AI Changes** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser and *Collect Open Tabs*. |
 | `map-layout.ts` | Positions the map views from one snapshot, or the union of two with each element marked added, changed, removed or same. Pure and deterministic, unit-tested. |
 | `map-panel.ts` | The **Owlr Map** webview panel: view, prompt and folder selection, live activity. `media/map.js` draws the scene as SVG. |
 | `structure.ts` | Structure snapshots around agent edits (`owlr map`, debounced, one at a time) and the per-group structural diff shown under **Structure**. Pure scheduling logic, unit-tested with a fake runner. |
@@ -419,24 +424,34 @@ the map lab (`../owlr-map-lab`, or `OWLR_MAP_LAB`) and is skipped without it.
 
 ### Reveal pipeline
 
-When you open a trusted local folder in VS Code, the OWLR eye appears in the
-status bar. Follow starts **Off** in a new workspace. Click the eye to choose
-who to follow. Reopening the workspace restores your choice, including **Off**.
+In a trusted local folder, click **Owlr AI** in the status bar or run **Owlr AI:
+Show Controls** to open the controls beside your code. Check the connection,
+CLI version and both watch settings, switch modes or follow a recent session.
+The panel also links to setup, the project map and settings.
+**Owlr AI: Choose Agent to Follow** still opens the searchable list.
+
+Under **All projects**, set **Default follow** to **Auto**, a provider or
+**Off** (the initial default). **Editor watch** and **Terminal watch** are
+independent, user-wide switches backed by `owlr watch`. Turning editor watch
+off pauses previews without changing which agent you follow.
+
+Your last choice under **This project** takes precedence, even if it matches
+the current default. Select **Use default** to follow global changes again.
+Sessions and subagents are specific to a workspace.
 
 - **Auto** follows one active agent at a time and switches to another only
   after the followed one has been quiet for 10 s or has finished.
-- **All agents**, an individual provider (including custom agents with recent sessions), or **Off**.
+- An individual provider (including custom agents with recent sessions), or **Off**.
 - A **session**, subagents included, labelled with its title, the last file
   it touched and when.
 - When a session has subagents, its **main thread** or **one subagent** alone,
   labelled with the subagent type and its task (for example
   `Explore · Find the parser`).
 
-The status bar names what is followed and adds `+N` when N other agents are
-active but hidden. Its tooltip lists them. While following is off it shows how
-many agents are active. Recent sessions are kept for a day across window
-reloads. An unattributed preview appears only under **All agents**, or under
-**Auto** while no agent holds it.
+The owl turns its head while Owlr checks the CLI and connects to the workspace.
+The status bar then shows the selection, for example **Owlr AI (Auto)** or
+**Owlr AI (Codex)**. Recent sessions are kept for a day across window reloads.
+An unattributed preview appears only in **Auto** while no agent holds it.
 
 Claude Code subagents run under their parent's session id. Their tool hooks
 carry `agent_id` and `agent_type`, which `owlr hook` forwards with the task
@@ -458,12 +473,19 @@ The user hooks cover new folders automatically. In projects with legacy
 project-level Codex hooks, registering the same command at both scopes can
 deliver an event twice. Keep one registration for each OWLR event.
 
-Select code, right-click, and choose **Send to…**. Pick the client containing
-your open chat. An active Codex or Claude Code VS Code integration can attach
-a saved selection directly. For a CLI, desktop app, unsaved edits, or multiple
-selections, the picker offers to copy the text with its file and exact ranges.
-Paste it into your existing conversation. A detected integrated CLI terminal
-can also be focused. The command never submits a prompt.
+Select code, right-click and open **Send to**. Choose a destination from the
+submenu, or run **Owlr AI: Send to…** from the Command Palette. For a single
+saved selection, the Codex and Claude Code extensions and Antigravity IDE can
+add context directly to the chat in the editor.
+
+For desktop apps, Owlr copies the file path, line and column ranges and
+selected text to the clipboard. A brief notification confirms the copy.
+Switch to your chat and paste when you're ready.
+
+CLIs also use manual paste. For IDE commands, Owlr falls back to copying for
+unsaved edits, multiple selections or an unavailable command. If several
+integrated terminals run the chosen CLI, pick one to focus. Owlr never
+submits a prompt.
 
 `receiveHook` → tool format parsing → `reveal()`, which waits for the open
 document to match what is on disk, resolves the changed line ranges, records the
@@ -488,14 +510,22 @@ copy bundled in its Windows package, else `PATH`. Hooks always point at the
 vscode/scripts/package.ps1 -Repo owner/name      # writes vscode/dist/owlr-<version>-win32-x64.vsix and owlr-<version>.vsix
 ```
 
-The `win32-x64` package bundles the CLI and the Windows installer:
-**Owlr AI: Set Up Agents** installs the CLI into `~/.cargo/bin`, adds it to the
-user `PATH` and runs `owlr init`. The universal package has no binaries and is
-what macOS and Linux receive.
+The `win32-x64` package bundles the CLI and the Windows installer. The extension
+adds the CLI directory to new integrated terminals on activation. **Owlr AI:
+Install CLI Globally** asks before installing or replacing the CLI in
+`~/.cargo/bin` (or `$CARGO_HOME/bin`) and updating the user `PATH`. **Owlr AI:
+Set Up Agents** uses the installed CLI for `owlr init` and asks to install it
+if missing. The universal package has no binaries and is what macOS and Linux receive.
+
+Record user-visible changes under **Unreleased** in the
+[extension changelog](vscode/CHANGELOG.md) as you make them. Both VSIX packages
+include this file.
 
 To release a new version, update the extension version in `vscode/package.json`
-and its npm lockfile, then push a tag matching that version (for example,
-`v0.1.18`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
+and its npm lockfile. Move the unreleased notes under a heading such as
+`## 0.1.20 - 2026-12-09` using the new version and release date. Leave an empty
+`## Unreleased` above it for the next cycle. Push the matching version tag
+(for example, `v0.1.20`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
 extension tests and builds both VSIX files on Windows. Separate release jobs
 publish the same packages as `JJordan0C.owlr` on Visual Studio Marketplace
 and Open VSX using Trusted Publishing. Each registry trusts `publish.yml`

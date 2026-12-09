@@ -2,7 +2,7 @@
   "name": "owlr",
   "displayName": "Owlr AI",
   "publisher": "JJordan0C",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "Watch Claude Code and Codex work: every edit replayed live in your editor, grouped per prompt.",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -16,17 +16,39 @@
     "untrustedWorkspaces": { "supported": false },
     "virtualWorkspaces": { "supported": false }
   },
-  "main": "./out/extension.js",
-  "activationEvents": ["onStartupFinished"],
+  "main": "./out/startup.js",
+  "activationEvents": ["*"],
   "contributes": {
     "colors": [
       { "id": "owlr.codexTerminal", "description": "Codex PowerShell tab icon", "defaults": { "dark": "#559DFF", "light": "#1559A6", "highContrast": "#8DBFFF", "highContrastLight": "#114780" } },
       { "id": "owlr.claudeTerminal", "description": "Claude Code PowerShell tab icon", "defaults": { "dark": "#F29455", "light": "#A04713", "highContrast": "#FFB275", "highContrastLight": "#803508" } }
     ],
-    "views": { "explorer": [{ "id": "owlr.groups", "name": "Owlr AI", "visibility": "visible", "when": "isWorkspaceTrusted && owlr.active" }] },
+    "icons": {
+      "owlr-owl": { "description": "Owlr AI owl", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E001" } },
+      "owlr-open": { "description": "Owlr startup owl, eyes open", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E010" } },
+      "owlr-left-half": { "description": "Owlr startup owl, glancing left", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E011" } },
+      "owlr-left": { "description": "Owlr startup owl, looking left", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E012" } },
+      "owlr-right-half": { "description": "Owlr startup owl, glancing right", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E013" } },
+      "owlr-right": { "description": "Owlr startup owl, looking right", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E014" } },
+      "owlr-blink-half": { "description": "Owlr startup owl, half-closed eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E015" } },
+      "owlr-blink": { "description": "Owlr startup owl, closed eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E016" } },
+      "owlr-sleepy": { "description": "Owlr startup owl, sleepy eyes", "default": { "fontPath": "./media/owlr.woff", "fontCharacter": "\\E017" } }
+    },
+    "views": { "explorer": [{ "id": "owlr.groups", "name": "Last AI Changes", "visibility": "visible", "when": "isWorkspaceTrusted && owlr.active" }] },
     "viewsWelcome": [{ "view": "owlr.groups", "contents": "Agent edits will appear here.\n[Set Up Agents](command:owlr.setup)\n[Collect Open Tabs](command:owlr.collectTabs)" }],
+    "submenus": [{ "id": "owlr.sendToMenu", "label": "Send to" }],
     "menus": {
-      "editor/context": [{ "command": "owlr.sendTo", "when": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file", "group": "navigation@9" }],
+      "editor/context": [{ "submenu": "owlr.sendToMenu", "when": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file", "group": "navigation@9" }],
+      "owlr.sendToMenu": [
+        { "command": "owlr.sendTo.codex", "when": "owlr.sendTo.codex", "group": "1_ide@1" },
+        { "command": "owlr.sendTo.claude", "when": "owlr.sendTo.claude", "group": "1_ide@2" },
+        { "command": "owlr.sendTo.antigravity", "when": "owlr.sendTo.antigravity", "group": "1_ide@3" },
+        { "command": "owlr.sendTo.codexDesktop", "when": "owlr.sendTo.codexDesktop", "group": "2_desktop@1" },
+        { "command": "owlr.sendTo.claudeDesktop", "when": "owlr.sendTo.claudeDesktop", "group": "2_desktop@2" },
+        { "command": "owlr.sendTo.antigravityDesktop", "when": "owlr.sendTo.antigravityDesktop", "group": "2_desktop@3" },
+        { "command": "owlr.sendTo.codexCli", "when": "owlr.sendTo.codexCli", "group": "3_cli@1" },
+        { "command": "owlr.sendTo.claudeCli", "when": "owlr.sendTo.claudeCli", "group": "3_cli@2" }
+      ],
       "editor/title": [{ "command": "owlr.browseGroups", "when": "isWorkspaceTrusted && owlr.active", "group": "navigation@1" }],
       "view/title": [
         { "command": "owlr.showMap", "when": "view == owlr.groups", "group": "navigation@0" },
@@ -35,18 +57,39 @@
         { "command": "owlr.refreshGroups", "when": "view == owlr.groups", "group": "navigation" }
       ],
       "view/item/context": [{ "command": "owlr.renameGroup", "when": "view == owlr.groups && viewItem == owlrGroup" }],
-      "commandPalette": [{ "command": "owlr.renameGroup", "when": "false" }]
+      "commandPalette": [
+        { "command": "owlr.sendTo.codex", "when": "false" },
+        { "command": "owlr.sendTo.claude", "when": "false" },
+        { "command": "owlr.sendTo.antigravity", "when": "false" },
+        { "command": "owlr.sendTo.codexDesktop", "when": "false" },
+        { "command": "owlr.sendTo.claudeDesktop", "when": "false" },
+        { "command": "owlr.sendTo.antigravityDesktop", "when": "false" },
+        { "command": "owlr.sendTo.codexCli", "when": "false" },
+        { "command": "owlr.sendTo.claudeCli", "when": "false" },
+        { "command": "owlr.renameGroup", "when": "false" },
+        { "command": "owlr.installCli", "when": "owlr.hasInstaller" }
+      ]
     },
     "commands": [
+      { "command": "owlr.showControls", "category": "Owlr AI", "title": "Show Controls", "enablement": "isWorkspaceTrusted" },
       { "command": "owlr.setup", "category": "Owlr AI", "title": "Set Up Agents" },
+      { "command": "owlr.installCli", "category": "Owlr AI", "title": "Install CLI Globally" },
       { "command": "owlr.sendTo", "category": "Owlr AI", "title": "Send to…", "enablement": "isWorkspaceTrusted && editorHasSelection && resourceScheme == file" },
+      { "command": "owlr.sendTo.codex", "title": "Codex · IDE" },
+      { "command": "owlr.sendTo.claude", "title": "Claude Code · IDE" },
+      { "command": "owlr.sendTo.antigravity", "title": "Antigravity · IDE" },
+      { "command": "owlr.sendTo.codexDesktop", "title": "Codex · Desktop" },
+      { "command": "owlr.sendTo.claudeDesktop", "title": "Claude · Desktop" },
+      { "command": "owlr.sendTo.antigravityDesktop", "title": "Antigravity · Desktop" },
+      { "command": "owlr.sendTo.codexCli", "title": "Codex · CLI" },
+      { "command": "owlr.sendTo.claudeCli", "title": "Claude Code · CLI" },
       { "command": "owlr.showMap", "title": "Show Project Map", "category": "Owlr AI", "icon": "$(type-hierarchy)", "enablement": "isWorkspaceTrusted" },
       { "command": "owlr.browseGroups", "title": "Browse Change Groups", "category": "Owlr AI", "icon": "$(layers)" },
       { "command": "owlr.collectTabs", "category": "Owlr AI", "title": "Collect Open Tabs", "icon": "$(library)" },
       { "command": "owlr.refreshGroups", "category": "Owlr AI", "title": "Refresh Group Commits", "icon": "$(refresh)" },
       { "command": "owlr.renameGroup", "category": "Owlr AI", "title": "Rename Group" },
       { "command": "owlr.toggleFollow", "category": "Owlr AI", "title": "Toggle Follow" },
-      { "command": "owlr.chooseFollow", "category": "Owlr AI", "title": "Choose Agent to Follow", "icon": "$(eye)" },
+      { "command": "owlr.chooseFollow", "category": "Owlr AI", "title": "Choose Agent to Follow", "icon": "$(owlr-owl)" },
       { "command": "owlr.setSpeed", "category": "Owlr AI", "title": "Set Typing Speed" },
       { "command": "owlr.pausePlayback", "category": "Owlr AI", "title": "Pause or Resume Playback" },
       { "command": "owlr.skipPlayback", "category": "Owlr AI", "title": "Skip to Result" }
@@ -54,6 +97,11 @@
     "configuration": {
       "title": "Owlr AI",
       "properties": {
+        "owlr.defaultFollow": {
+          "type": "string", "scope": "application", "default": "off",
+          "pattern": "^(auto|off|agent:[a-z0-9][a-z0-9._-]{0,63})$",
+          "description": "Follow mode for projects without a local choice. Set auto, off or agent:<provider> (for example agent:codex), or choose a default in Owlr AI: Show Controls."
+        },
         "owlr.charactersPerSecond": {
           "type": "integer", "minimum": 1, "maximum": 500, "default": 30, "scope": "window",
           "description": "Characters typed or deleted per second during playback."

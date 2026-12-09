@@ -36,13 +36,14 @@ async function nativeClients(): Promise<LocalClient[]> {
         const script = path.join(__dirname, "../shell/local-clients.ps1");
         const { stdout } = await exec(ps, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], { windowsHide: true, timeout: 5000 });
         return [...new Set(stdout.trim().split(/\r?\n/))].flatMap(line => {
-            const match = /^(OpenAI\.Codex|Claude) (Desktop|CLI) (open|installed)$/.exec(line);
-            return match ? [{ agent: match[1] === "Claude" ? "claude-code" : "codex", kind: match[2] === "CLI" ? "CLI" : "Desktop", running: match[3] === "open" }] : [];
+            const match = /^(OpenAI\.Codex|Claude|Antigravity) (Desktop|CLI) (open|installed)$/.exec(line);
+            return match ? [{ agent: match[1] === "Claude" ? "claude-code" : match[1] === "Antigravity" ? "gemini" : "codex",
+                kind: match[2] === "CLI" ? "CLI" : "Desktop", running: match[3] === "open" }] : [];
         });
     }
     if (process.platform !== "darwin") return [];
     const clients: LocalClient[] = [];
-    for (const [agent, bundle] of [["codex", "Codex.app"], ["claude-code", "Claude.app"]] as const) {
+    for (const [agent, bundle] of [["codex", "Codex.app"], ["claude-code", "Claude.app"], ["gemini", "Antigravity.app"]] as const) {
         for (const dir of ["/Applications", path.join(os.homedir(), "Applications")]) {
             if (await exists(path.join(dir, bundle))) { clients.push({ agent, kind: "Desktop" }); break; }
         }

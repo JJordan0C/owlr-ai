@@ -16,7 +16,7 @@ $root = Split-Path -Parent $extension
 $bin = Join-Path $extension 'bin'
 $dist = Join-Path $extension 'dist'
 $version = (Get-Content (Join-Path $extension 'package.json') -Raw | ConvertFrom-Json).version
-$vsce = @('--yes', '@vscode/vsce@4.1.1', 'package', '--no-dependencies',
+$vsce = @('--yes', '@vscode/vsce@4.1.1', 'package', '--no-dependencies', '--allow-star-activation',
     '--baseImagesUrl', "https://raw.githubusercontent.com/$Repo/main/",
     '--baseContentUrl', "https://github.com/$Repo/blob/main/")
 if ($Draft) { $vsce += '--allow-missing-repository' }

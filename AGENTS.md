@@ -52,6 +52,15 @@ The Windows x64 VSIX includes the CLI and installer. The universal VSIX
 relies on a separately installed CLI. Running the release workflow manually
 tests and packages both. Pushing a matching version tag starts publication.
 
+## Releases
+
+- Before tagging each release, update [the changelog](vscode/CHANGELOG.md).
+  Review all user-visible changes since the previous release, including any
+  missing from **Unreleased**. Summarize them in English under the version
+  from `vscode/package.json` and the release date (`## X.Y.Z - YYYY-MM-DD`).
+  Keep an empty `## Unreleased` above the new entry and preserve older entries.
+  Verify that the commit to be tagged includes the updated changelog.
+
 ## Files and scope
 
 - Keep changes in the requested checkout. Review existing edits before

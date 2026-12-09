@@ -144,7 +144,3 @@ export function resolveEdits(file: FileChange, text: string) {
         [Math.min(e.start, last), Math.min(e.start + Math.max(0, e.inserted.length - 1), last)]);
     return { edits, ranges, complete };
 }
-
-export function changedLines(file: FileChange, text: string): Lines[] {
-    return resolveEdits(file, text).ranges;
-}
