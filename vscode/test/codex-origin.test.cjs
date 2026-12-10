@@ -75,16 +75,22 @@ test("a regular fork stays a main thread and an unavailable lookup is retried", 
 test("Desktop replays each selected worker's edit to a shared file once", { timeout: 5000 }, async t => {
     const Module = require("node:module");
     const fs = require("node:fs");
-    const root = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "owlr-desktop-"));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    fs.mkdirSync(path.join(root, ".codex"));
-    fs.writeFileSync(path.join(root, ".codex", "hooks.json"), "{}");
-    let changed;
-    const watcher = { onDidChange(fn) { changed = fn; }, onDidCreate() {}, onDidDelete() {}, dispose() {} };
-    const sibling = path.join(path.dirname(root), "other");
+    const parent = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "owlr-desktop-"));
+    t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+    const root = path.join(parent, "root");
+    const sibling = path.join(parent, "other");
+    for (const dir of [root, sibling]) {
+        fs.mkdirSync(path.join(dir, ".codex"), { recursive: true });
+        fs.writeFileSync(path.join(dir, ".codex", "hooks.json"), "{}");
+    }
+    let handlers = [];
+    const changed = uri => handlers.forEach(handle => handle(uri));
+    const watcher = { onDidChange(fn) { handlers.push(fn); }, onDidCreate() {}, onDidDelete() {}, dispose() {} };
+    const folder = dir => ({ uri: { scheme: "file", fsPath: dir, toString: () => "file:" + dir } });
+    const folders = [folder(root), folder(sibling)];
     const vscode = { RelativePattern: class {}, workspace: {
         createFileSystemWatcher: () => watcher,
-        getWorkspaceFolder: uri => ({ uri: { fsPath: path.dirname(uri.fsPath) } })
+        workspaceFolders: folders
     } };
     const load = Module._load;
     const mock = t.mock.method(Module, "_load", function(id, ...args) {
@@ -104,19 +110,23 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
     assert.equal(approvedHook({ ...hook, command: "another hook --agent codex --editor" }, sources), false);
     assert.equal(approvedHook(hook, [sources[0]]), false);
 
-    const rootThread = { id: "s", sessionId: "s", originator: "Codex Desktop" };
-    const children = ["a", "b"].map(id => ({ id, parentThreadId: "s", sessionId: id, originator: null }));
+    // Every thread works in the first folder. An edit in the other folder still
+    // reaches that folder's reader, and only that one.
+    const rootThread = { id: "s", sessionId: "s", originator: "Codex Desktop", cwd: root };
+    const children = ["a", "b"].map(id => ({ id, parentThreadId: "s", sessionId: id, originator: null, cwd: root }));
     for (const selection of [{ agent: "codex", session: "s" }, { agent: "codex", session: "s", subagent: "b" }]) {
-        const file = path.join(selection.subagent ? sibling : root, "shared.rs");
+        const owner = selection.subagent ? sibling : root;
+        const file = path.join(owner, "shared.rs");
         const edits = [];
         let finish;
         const complete = new Promise(resolve => { finish = resolve; });
         const errors = [];
         const client = { async request(method, p) {
-            if (method === "hooks/list") return { data: [{ hooks: [{ enabled: true, trustStatus: "trusted",
-                eventName: "postToolUse", command: "owlr hook --agent codex --editor", sourcePath: path.join(root, ".codex/hooks.json") }] }] };
+            if (method === "hooks/list") return { data: [{ hooks: [root, sibling].map(dir => ({ enabled: true, trustStatus: "trusted",
+                eventName: "postToolUse", command: "owlr hook --agent codex --editor", sourcePath: path.join(dir, ".codex/hooks.json") })) }] };
             if (method === "thread/list") {
                 assert.ok(p.sourceKinds.includes("subAgentThreadSpawn"));
+                assert.equal(p.cwd, undefined);
                 return { data: [children[0], rootThread] };
             }
             assert.equal(method, "thread/items/list");
@@ -128,14 +138,18 @@ test("Desktop replays each selected worker's edit to a shared file once", { time
         } };
         const origins = new CodexOrigins(client);
         const tracker = new Tracker(selection);
-        const desktop = followDesktop({}, root, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
+        handlers = [];
+        const other = followDesktop(folders[owner === root ? 1 : 0], owner === root ? sibling : root, client, () => true, () => true,
+            () => edits.push(["wrong folder"]), message => errors.push(message));
+        const desktop = followDesktop(folders[owner === root ? 0 : 1], owner, client, () => true, thread => tracker.accept(origins.fromThread(thread)),
             (_change, thread, group, itemId) => edits.push([thread.id, group, itemId]), message => { errors.push(message); finish(); }, () => children);
         try {
             changed({ scheme: "file", fsPath: file });
             await complete;
-            await new Promise(resolve => setImmediate(resolve));
+            // The other folder's reader, started first, has had the same chance to answer.
+            await new Promise(resolve => setTimeout(resolve, 100));
             assert.deepEqual(errors, []);
             assert.deepEqual(edits, selection.subagent ? [["b", "b/b-turn", "edit"]] : [["a", "a/a-turn", "edit"], ["b", "b/b-turn", "edit"]]);
-        } finally { desktop.dispose(); }
+        } finally { desktop.dispose(); other.dispose(); }
     }
 });

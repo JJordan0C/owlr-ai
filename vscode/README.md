@@ -61,4 +61,5 @@ project** overrides the default until you select **Use default**.
 | `owlr.defaultFollow` | `off` | Default for projects without a local choice. Use `auto`, `off` or a provider such as `agent:codex`. |
 | `owlr.charactersPerSecond` | `30` | Typing speed of the replay. |
 | `owlr.maxSecondsPerEdit` | `6` | Longest animation for one edit; long or queued edits speed up. |
+| `owlr.agentTerminals` | `3` | Terminal tabs each agent can use at once. Further commands wait in line. |
 | `owlr.structureSnapshots` | `true` | After each prompt, show what it changed in the project structure. |

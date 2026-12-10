@@ -15,6 +15,7 @@ import { activeSelection } from "./selection";
 import { Agent, Groups } from "./groups";
 import { gitSnapshot, Snapshot } from "./group-git";
 import { AgentTerminal, TerminalAgent } from "./terminal";
+import { TerminalPool } from "./terminal-pool";
 import { ago, defaultFollow, FollowTarget, MAIN, names, Origin, projectFollow, STICKY_MS, providerName, sameTarget, Tracker, validProvider } from "./follow";
 import type { OwlStatus } from "./startup";
 import { registerSendTo } from "./send-to";
@@ -83,6 +84,10 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     });
     const running = new Map<string, () => void>();
     const folderMonitors = new Map<string, () => void>();
+    /** Whether this window replays `candidate` through the listener of `root`. */
+    async function ownedBy(root: string, candidate: string) {
+        return (await workspaceFile(candidate, folderMonitors.keys()))?.root === root;
+    }
     async function workspaceDocument(candidate: string) {
         const target = await workspaceFile(candidate, folderMonitors.keys());
         if (!target || !folderMonitors.has(target.root)) return;
@@ -254,10 +259,14 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }
         if (event.version !== 1 || event.phase !== "finished" || event.error || event.output?.success === false
             || typeof event.cwd !== "string") return;
-        const changes = toolChanges(event.tool, event.input, event.output);
-        if (!changes.length) return;
         const cwd = await realpath(event.cwd);
-        if (!isInside(root, cwd)) return;
+        // The session may have started in another project. Each listener that
+        // receives the event replays only the files its own folder owns.
+        const changes: FileChange[] = [];
+        for (const change of toolChanges(event.tool, event.input, event.output)) {
+            if (await ownedBy(root, path.resolve(cwd, change.path))) changes.push(change);
+        }
+        if (!changes.length) return;
         let session = origin.agent + "/" + origin.session;
         if (origin.agent === "codex") session = event.agent_id || event.session_id;
         if (origin.agent === "claude-code") session = event.session_id;
@@ -398,7 +407,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         const ide = vscode.env.uriScheme.toLowerCase().includes("antigravity") ? "antigravity-ide" : "vscode";
         const child = spawn(exe, ["listen"], { cwd: root, env: { ...process.env, OWLR_LISTENER_IDE: ide }, windowsHide: true, stdio: "pipe" });
         const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
-        const terminals = new Map<TerminalAgent, AgentTerminal>();
+        const terminals = new Map<TerminalAgent, TerminalPool>();
         let stopped = false;
         const client = new CodexConnection();
         const origins = new CodexOrigins(client);
@@ -432,8 +441,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         }, message => log.warn(message), () => tracker.sessions().filter(s => s.agent === "codex").flatMap(s =>
             s.threads.filter(t => t.subagent !== MAIN && (!t.ended || Date.now() - t.seen <= 30_000))
                 .flatMap(t => {
+                    // Its edits, not its working directory, tie a child to this folder.
                     const child = origins.childThread(t.subagent);
-                    return child?.cwd && isInside(root, child.cwd) ? [child] : [];
+                    return child ? [child] : [];
                 })));
         let desktop: vscode.Disposable | undefined;
         function stopMonitor() {
@@ -466,7 +476,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const owner: TerminalAgent = agent === "codex" || agent === "claude-code" ? agent : "generic";
                 let terminal = terminals.get(owner);
                 if (!terminal) {
-                    terminal = new AgentTerminal(root, owner);
+                    terminal = new TerminalPool((index, wake) => new AgentTerminal(root, owner, index, wake),
+                        () => vscode.workspace.getConfiguration("owlr").get<number>("agentTerminals", 3));
                     terminals.set(owner, terminal);
                 }
                 void terminal.run(command, message => new Promise<void>((resolve, reject) => {
@@ -508,8 +519,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 if (received === generation) {
                     if (agent === "codex" && origin.subagent) event.agent_id = origin.subagent;
                     const preview = event.tool === "Read" && event.phase === "finished" && !event.error
-                        && event.output?.success !== false && typeof event.cwd === "string" && isInside(root, event.cwd)
-                        && typeof event.input?.file_path === "string";
+                        && event.output?.success !== false && typeof event.cwd === "string"
+                        && typeof event.input?.file_path === "string" && !!details.file && await ownedBy(root, details.file);
                     const activity = preview ? { version: 1, kind: "preview", reason: "read", path: details.file, lines: null } : event;
                     enqueue(origin, () => stopped, activity.kind !== "preview",
                         (valid, receivedAt) => receiveHook(root, activity, origin, valid, receivedAt));

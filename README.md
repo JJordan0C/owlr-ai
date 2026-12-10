@@ -163,6 +163,12 @@ workspace root and retains its own shell state. The CLI detects the calling
 agent from its environment. Pass `--agent codex` or `--agent claude-code` to
 choose explicitly. A regular shell uses **Agent PowerShell**.
 
+Commands an agent runs one after another share its first tab and the shell
+state there. A command that arrives while that tab is busy opens the next tab,
+for example **Codex PowerShell 2**, up to `owlr.agentTerminals` tabs per agent
+(3 by default). Further commands wait in line, and `owlr run` reports the
+position on stderr. A command typed in an agent tab also keeps the tab busy.
+
 The terminal uses VS Code shell integration. Its prompt reports a failed native
 program's PowerShell `$LASTEXITCODE` in the command completion event. For example,
 `owlr run --agent codex 'cmd.exe /d /c exit 7'` returns 7 to the caller on
@@ -295,6 +301,12 @@ shows the command and its full output live. Commands share a working directory,
 variables and environment within that tab. Type a line in an idle tab to run it
 in the same session. Codex tabs are blue and Claude Code tabs are orange.
 
+Commands run one after another use the first tab. While it is busy, a parallel
+command opens the next one, for example **Codex PowerShell 7 (2)**, up to
+`agentTerminals` tabs per agent and shell (3 by default, at most 8). Set it in
+`~/.owlr/preferences.json`, for example `{"agentTerminals": 2}`. Beyond the
+limit `owlr run` waits for a free tab and says so on stderr.
+
 ```powershell
 owlr run --standalone 'cargo test'
 owlr run --agent codex --shell pwsh '$PSVersionTable.PSVersion'
@@ -306,7 +318,7 @@ owlr run --shell cmd 'echo ready & exit /b 7'
 PowerShell 7 (`pwsh`) when available, then Windows PowerShell 5.1
 (`powershell`). An unquoted batch filename ending in `.cmd` or `.bat` at the
 start of a command selects cmd. Use `--shell cmd` for cmd built-ins or batch
-paths containing spaces. A busy tab reports an error to a second caller.
+paths containing spaces.
 The CLI returns the shell's exit code. The standalone host captures stdout
 and stderr together. Programs that require a full-screen interactive console
 may behave differently with their output redirected.

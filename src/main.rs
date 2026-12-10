@@ -67,7 +67,11 @@ fn main() -> ExitCode {
         }
         #[cfg(windows)]
         ["_terminal-host", shell, agent, program] => {
-            return standalone::host(shell, agent, program);
+            return standalone::host(shell, agent, program, "0");
+        }
+        #[cfg(windows)]
+        ["_terminal-host", shell, agent, program, slot] => {
+            return standalone::host(shell, agent, program, slot);
         }
         #[cfg(windows)]
         ["_terminal-done", code] => return standalone::done(code),

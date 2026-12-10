@@ -81,9 +81,25 @@ fn editor_hook_finds_the_listener_from_a_subdirectory() {
     let job: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
     assert_eq!(job["command"], "cargo test");
     assert_eq!(job["agent"], "codex");
-    let busy = launch("codex").wait_with_output().unwrap();
-    assert!(!busy.status.success());
-    assert!(String::from_utf8_lossy(&busy.stderr).contains("busy"));
+    // A second command of the same agent reaches the editor, which may queue it.
+    let second = launch("codex");
+    line.clear();
+    events.read_line(&mut line).unwrap();
+    let queued: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
+    assert_eq!(queued["agent"], "codex");
+    assert_ne!(queued["request"], job["request"]);
+    for part in [
+        json!({"queued": 1}),
+        json!({"started": true}),
+        json!({"exit": 0}),
+    ] {
+        let mut part = part;
+        part["terminal"] = queued["request"].clone();
+        writeln!(listener.stdin.as_mut().unwrap(), "{part}").unwrap();
+    }
+    let second = second.wait_with_output().unwrap();
+    assert!(second.status.success());
+    assert!(String::from_utf8_lossy(&second.stderr).contains("queued at position 1"));
     let claude = launch("claude-code");
     line.clear();
     events.read_line(&mut line).unwrap();

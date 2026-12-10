@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.1.22 - 2026-12-10
+
+### Added
+
+- Agents can run several `owlr run` commands at once in VS Code. Each agent
+  gets up to `owlr.agentTerminals` tabs (3 by default), and further commands
+  wait in line instead of failing because the tab is busy. Commands run one
+  after another still share the first tab and its shell state.
+- Windows Terminal tabs opened by `owlr run --standalone` follow the same rule:
+  parallel commands open further tabs, and beyond the limit they wait for a
+  free tab. Set the limit with `agentTerminals` in `~/.owlr/preferences.json`.
+
+### Fixed
+
+- Edits replay in the editor that has the edited project open, even when the
+  agent session started in another folder. This covers Codex Desktop threads
+  and hook events from Claude Code and Codex.
+- Commands in the agent terminal no longer stop at an interactive git or gh
+  pager waiting for a key. Previously the agent fell back to a separate Windows
+  Terminal tab while the editor terminal stayed busy.
+
 ## 0.1.21 - 2026-12-09
 
 ### Added

@@ -6,11 +6,13 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     net::{Shutdown, TcpStream},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const PREFIX: &[u8] = b"TERM ";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// Requests the listener holds at once, running or queued in the editor.
+const MAX_JOBS: usize = 64;
 
 pub(crate) fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -19,14 +21,10 @@ pub(crate) fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<(
     writer.flush()
 }
 
-struct Job {
-    id: u64,
-    stream: TcpStream,
-    awaiting_start: Option<Instant>,
-}
-
+/// Open terminal requests by id. The editor runs each agent's commands in a
+/// limited number of tabs and queues the rest, so the bridge only relays.
 #[derive(Default)]
-pub struct Bridge(Mutex<HashMap<Agent, Job>>);
+pub struct Bridge(Mutex<HashMap<u64, TcpStream>>);
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -78,20 +76,12 @@ impl Bridge {
             return write_line(&mut stream, &json!({"error":"Invalid terminal command"}));
         }
         let mut jobs = self.0.lock().unwrap();
-        if jobs.get(&agent).is_some_and(|job| {
-            job.awaiting_start
-                .is_none_or(|t| t.elapsed() < START_TIMEOUT)
-        }) {
-            return write_line(&mut stream, &json!({"error":"Agent PowerShell is busy"}));
+        // The editor answers every request with an exit status or an error,
+        // queued ones included, so each entry is removed in time.
+        if jobs.len() >= MAX_JOBS {
+            return write_line(&mut stream, &json!({"error":"Too many terminal requests"}));
         }
-        jobs.insert(
-            agent,
-            Job {
-                id,
-                stream,
-                awaiting_start: Some(Instant::now()),
-            },
-        );
+        jobs.insert(id, stream);
         editor.write_all(PREFIX)?;
         write_line(
             editor,
@@ -102,15 +92,12 @@ impl Bridge {
     // Called only for messages arriving from the extension's private stdin pipe.
     pub fn reply(&self, id: u64, message: &Value) {
         let mut jobs = self.0.lock().unwrap();
-        let Some((&agent, job)) = jobs.iter_mut().find(|(_, job)| job.id == id) else {
+        let Some(stream) = jobs.get_mut(&id) else {
             return;
         };
-        if message["started"] == true {
-            job.awaiting_start = None;
-        }
         let finished = !message["error"].is_null() || !message["exit"].is_null();
-        if write_line(&mut job.stream, message).is_err() || finished {
-            jobs.remove(&agent);
+        if write_line(stream, message).is_err() || finished {
+            jobs.remove(&id);
         }
     }
 }
@@ -203,38 +190,31 @@ pub fn run(args: &[&str]) -> io::Result<i32> {
     }
     let agent = Agent::detect(agent);
     let cwd = env::current_dir()?;
-    let mut stream = if standalone {
-        crate::standalone::connect(&cwd, agent, shell, command)?
+    let (mut reader, mut reply) = if standalone {
+        crate::standalone::submit(&cwd, agent, shell, command)?
     } else {
         match crate::listener::connect(&cwd) {
-            Ok(stream) => stream,
+            Ok(stream) => submit(stream, agent, command)?,
             #[cfg(windows)]
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                crate::standalone::connect(&cwd, agent, None, command)?
+                crate::standalone::submit(&cwd, agent, None, command)?
             }
             Err(error) => return Err(error),
         }
     };
-    stream.set_read_timeout(Some(START_TIMEOUT))?;
-    stream.write_all(PREFIX)?;
-    write_line(&mut stream, &json!({"command":command,"agent":agent}))?;
-    stream.shutdown(Shutdown::Write)?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
     let mut out = crate::compact::Output::new(command, raw);
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Err(io::Error::other(
-                "Terminal connection closed without an exit status",
-            ));
-        }
-        let reply: Value = serde_json::from_str(&line)?;
         if let Some(error) = reply["error"].as_str() {
             return Err(io::Error::other(error.to_owned()));
         }
         if reply["started"] == true {
             reader.get_ref().set_read_timeout(None)?;
+        } else if let Some(position) = reply["queued"].as_u64() {
+            // The editor holds the command until one of the agent's tabs is free.
+            reader.get_ref().set_read_timeout(None)?;
+            eprintln!(
+                "owlr run: every terminal tab of this agent is busy; queued at position {position}"
+            );
         } else if let Some(data) = reply["output"].as_str() {
             out.chunk(data)?;
         } else if let Some(code) = reply["exit"].as_i64().and_then(|n| i32::try_from(n).ok()) {
@@ -243,5 +223,33 @@ pub fn run(args: &[&str]) -> io::Result<i32> {
         } else {
             return Err(io::Error::other("Invalid terminal response"));
         }
+        reply = next_reply(&mut reader)?;
     }
+}
+
+pub(crate) type Reader = BufReader<TcpStream>;
+
+/// Sends one command and reads the first answer: started, queued or an error.
+pub(crate) fn submit(
+    mut stream: TcpStream,
+    agent: Agent,
+    command: &str,
+) -> io::Result<(Reader, Value)> {
+    stream.set_read_timeout(Some(START_TIMEOUT))?;
+    stream.write_all(PREFIX)?;
+    write_line(&mut stream, &json!({"command":command,"agent":agent}))?;
+    stream.shutdown(Shutdown::Write)?;
+    let mut reader = BufReader::new(stream);
+    let reply = next_reply(&mut reader)?;
+    Ok((reader, reply))
+}
+
+fn next_reply(reader: &mut Reader) -> io::Result<Value> {
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(io::Error::other(
+            "Terminal connection closed without an exit status",
+        ));
+    }
+    Ok(serde_json::from_str(&line)?)
 }

@@ -287,46 +287,67 @@ pub fn forward(port: Option<u16>, agent: Option<&str>) {
             edit.subagent.agent_id.as_ref().unwrap_or(&edit.session_id),
             edit.turn_id.as_ref().unwrap_or(&edit.tool_use_id)
         );
-        let record =
-            |file: &str| crate::antigravity::changed(Path::new(cwd), Path::new(file), &group, None);
-        match edit.tool.as_str() {
-            "Edit" | "Write" => {
-                if let Some(path) = edit.input["file_path"].as_str() {
-                    record(path);
-                }
+        if edit.action == "edit" {
+            for file in named_files(&edit.tool, &edit.input) {
+                crate::antigravity::changed(Path::new(cwd), Path::new(file), &group, None);
             }
-            "apply_patch" => {
-                if let Some(patch) = edit.input["command"].as_str() {
-                    let mut lines = patch.lines().peekable();
-                    while let Some(line) = lines.next() {
-                        if let Some(path) = line
-                            .strip_prefix("*** Add File: ")
-                            .or_else(|| line.strip_prefix("*** Update File: "))
-                        {
-                            record(
-                                lines
-                                    .peek()
-                                    .and_then(|l| l.strip_prefix("*** Move to: "))
-                                    .unwrap_or(path)
-                                    .trim(),
-                            );
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
-    let connection = match port {
+    let connections = match port {
         Some(port) => {
             TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), IO_TIMEOUT)
+                .into_iter()
+                .collect()
         }
-        None => crate::listener::connect(Path::new(cwd)),
+        None => {
+            // A session started in one project can read and edit files of another,
+            // so every editor that owns one of those files receives the event.
+            let files = match &event {
+                Forward::Tool(event) => named_files(&event.tool, &event.input),
+                Forward::Lifecycle(_) => Vec::new(),
+            };
+            let cwd = Path::new(cwd);
+            let dirs = files
+                .into_iter()
+                .filter_map(|file| cwd.join(file).parent().map(Path::to_path_buf));
+            crate::listener::connect_each(std::iter::once(cwd.to_path_buf()).chain(dirs))
+        }
     };
-    if let Ok(stream) = connection {
+    for stream in connections {
         match &event {
             Forward::Tool(event) => crate::listener::send_frame(stream, event),
             Forward::Lifecycle(event) => crate::listener::send_frame(stream, event),
         }
+    }
+}
+
+/// The files a tool call names, as the agent wrote them: absolute or relative
+/// to the session's working directory.
+fn named_files<'a>(tool: &str, input: &'a Value) -> Vec<&'a str> {
+    match tool {
+        "Read" | "Edit" | "Write" => input["file_path"].as_str().into_iter().collect(),
+        "apply_patch" => {
+            let Some(patch) = input["command"].as_str() else {
+                return Vec::new();
+            };
+            let mut files = Vec::new();
+            let mut lines = patch.lines().peekable();
+            while let Some(line) = lines.next() {
+                if let Some(path) = line
+                    .strip_prefix("*** Add File: ")
+                    .or_else(|| line.strip_prefix("*** Update File: "))
+                {
+                    files.push(
+                        lines
+                            .peek()
+                            .and_then(|l| l.strip_prefix("*** Move to: "))
+                            .unwrap_or(path)
+                            .trim(),
+                    );
+                }
+            }
+            files
+        }
+        _ => Vec::new(),
     }
 }

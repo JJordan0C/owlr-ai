@@ -106,8 +106,10 @@ has unsaved changes, report the reason before applying a patch.
 Run project shell commands in the shared terminal with
 `rtk proxy owlr run --agent codex 'COMMAND'` for Codex or
 `rtk proxy owlr run --agent claude-code 'COMMAND'` for Claude Code. Pass the
-command line as a single argument. Each agent's tab keeps its own
-current directory and shell variables between runs.
+command line as a single argument. Commands run one after another share
+the agent's first tab, which keeps its current directory and shell variables
+between runs. Parallel commands use further tabs or wait in line, so do not
+rely on state set by a command that ran in parallel.
 On Windows the CLI opens Windows Terminal when the editor listener is absent.
 Use `--standalone` to choose it explicitly or `--shell pwsh|powershell|cmd`
 to select the shell that fits the command. Prefer PowerShell 7 for routine

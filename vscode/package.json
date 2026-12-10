@@ -2,7 +2,7 @@
   "name": "owlr",
   "displayName": "Owlr AI",
   "publisher": "JJordan0C",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Watch Claude Code and Codex work: every edit replayed live in your editor, grouped per prompt.",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -110,7 +110,15 @@
           "type": "integer", "minimum": 1, "maximum": 120, "default": 6, "scope": "window",
           "description": "Longest time one edit is animated. Longer edits type faster, and edits queued behind it shorten it further, so the editor keeps pace with the agent. Edits received more than 10 seconds earlier are shown as a result without animation."
         },
-        "owlr.structureSnapshots": {
+        "owlr.agentTerminals": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8,
+      "default": 3,
+      "scope": "window",
+      "markdownDescription": "Terminal tabs each agent can use at once for `owlr run`. Further commands wait in line until a tab is free. Commands run one after another share the first tab, which keeps its directory and variables."
+    },
+    "owlr.structureSnapshots": {
           "type": "boolean", "default": true, "scope": "resource",
           "description": "After each prompt, run `owlr map` in the background and show what the change group did to the project structure (tables, routes, pages, module dependencies). It runs in the editor only and adds nothing to the agent's context. Applies when the folder's listener starts."
         }

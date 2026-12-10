@@ -1,12 +1,14 @@
 use crate::terminal::Agent;
-use std::{io, net::TcpStream, path::Path};
+use std::{io, path::Path};
+#[cfg(not(windows))]
+use {crate::terminal::Reader, serde_json::Value};
 
 #[cfg(not(windows))]
-pub fn connect(_: &Path, _: Agent, _: Option<&str>, _: &str) -> io::Result<TcpStream> {
+pub fn submit(_: &Path, _: Agent, _: Option<&str>, _: &str) -> io::Result<(Reader, Value)> {
     Err(io::Error::other("standalone tabs require Windows Terminal"))
 }
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub(crate) use windows::{connect, done, host, shell, wait};
+pub(crate) use windows::{done, host, shell, submit, wait};

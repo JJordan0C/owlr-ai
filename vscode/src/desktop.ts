@@ -6,6 +6,7 @@ import { installedCli } from "./cli";
 import { CodexConnection } from "./codex-client";
 import { CodexThread } from "./codex-origin";
 import { desktopUpdate, FileChange } from "./patch";
+import { isInside } from "./workspace";
 
 type DesktopItem = {
     turnId: string;
@@ -47,8 +48,8 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
         if (disposed) return;
         if (files.some(existsSync)) {
             if (watcher) return;
-            // A thread in this root can update any folder in the same window.
-            // Keep hook approval and thread lookup scoped to its originating root.
+            // The pattern covers every folder of the window; `changed` keeps the
+            // files of this folder. Hook approval stays scoped to this root.
             watcher = vscode.workspace.createFileSystemWatcher("**/*", false, false, true);
             watcher.onDidChange(changed);
             watcher.onDidCreate(changed);
@@ -72,8 +73,12 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
     }
     function changed(uri: vscode.Uri) {
         if (!following() || uri.scheme !== "file") return;
-        const owner = vscode.workspace.getWorkspaceFolder(uri);
-        if (!owner || /(^|[\\/])(\.git|node_modules|target)([\\/]|$)/.test(path.relative(owner.uri.fsPath, uri.fsPath))) return;
+        // Every folder of the window has its own reader. Only the folder that
+        // owns a file looks for the Codex thread that wrote it.
+        const owner = (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === "file" && isInside(f.uri.fsPath, uri.fsPath))
+            .reduce<vscode.WorkspaceFolder | undefined>((a, b) => !a || b.uri.fsPath.length > a.uri.fsPath.length ? b : a, undefined);
+        if (owner?.uri.toString() !== folder.uri.toString()
+            || /(^|[\\/])(\.git|node_modules|target)([\\/]|$)/.test(path.relative(owner.uri.fsPath, uri.fsPath))) return;
         pending.set(fileKey(uri.fsPath), Date.now());
         schedule(250);
     }
@@ -92,8 +97,10 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
             const threads: CodexThread[] = [];
             let next: string | null = null;
             do {
+                // A thread started in another project can edit this one: the
+                // files it changed, not its working directory, select it.
                 const page: { data: CodexThread[]; nextCursor: string | null } = await client.request("thread/list", {
-                    cwd: [...new Set([root, path.toNamespacedPath(root)])], limit: 32, sortKey: "updated_at", cursor: next,
+                    limit: 32, sortKey: "updated_at", cursor: next,
                     sourceKinds: ["cli", "vscode", "appServer", "subAgentThreadSpawn"], useStateDbOnly: true
                 });
                 threads.push(...page.data);
@@ -134,7 +141,7 @@ export function followDesktop(folder: vscode.WorkspaceFolder, root: string, clie
                         if (item.type !== "fileChange" || item.status !== "completed") continue;
                         for (const c of item.changes ?? []) {
                             if (c.kind.type === "delete") continue;
-                            const file = path.resolve(root, c.kind.move_path || c.path);
+                            const file = path.resolve(thread.cwd ?? root, c.kind.move_path || c.path);
                             const key = fileKey(file);
                             const observed = observations.get(key);
                             if (observed === undefined || completedAtMs < observed - 1500) continue;

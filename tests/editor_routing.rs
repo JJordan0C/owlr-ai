@@ -173,3 +173,59 @@ fn each_source_chooses_one_live_ide_for_the_same_workspace() {
     gemini("neither");
     assert!(unrelated.finish().is_empty());
 }
+
+#[test]
+fn edits_reach_the_editor_of_each_project_a_session_touches() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let (home, session, lab) = (
+        home.path(),
+        projects.path().join("session"),
+        projects.path().join("lab"),
+    );
+    fs::create_dir_all(session.join("src")).unwrap();
+    fs::create_dir_all(lab.join("web/new")).unwrap();
+    let codex = |id: &str, patch: String| {
+        hook(
+            home,
+            &session,
+            "codex",
+            json!({
+                "session_id":"codex-chat","turn_id":"turn","cwd":session,"hook_event_name":"PostToolUse",
+                "tool_use_id":id,"tool_name":"apply_patch","tool_input":{"command":patch}
+            }),
+        )
+    };
+    let update = |file: &Path| format!("*** Update File: {}\n@@\n-old\n+new\n", file.display());
+    let lab_file = lab.join("web/page.tsx");
+    let lab_ide = Ide::start(home, &lab, "vscode");
+    // The session has no editor of its own: the edited project's editor still hears it.
+    codex(
+        "lab only",
+        format!(
+            "*** Begin Patch\n{}*** Add File: {}\n+new\n*** End Patch",
+            update(&lab_file),
+            lab.join("web/new/added.ts").display()
+        ),
+    );
+    let session_ide = Ide::start(home, &session, "vscode");
+    codex(
+        "both",
+        format!(
+            "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n{}*** End Patch",
+            update(&lab_file)
+        ),
+    );
+    codex(
+        "session only",
+        "*** Begin Patch\n*** Update File: src/main.rs\n@@\n-old\n+new\n*** End Patch".into(),
+    );
+    let ids = |events: Vec<Value>| -> Vec<String> {
+        events
+            .iter()
+            .map(|e| e["tool_use_id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(ids(lab_ide.finish()), ["lab only", "both"]);
+    assert_eq!(ids(session_ide.finish()), ["both", "session only"]);
+}

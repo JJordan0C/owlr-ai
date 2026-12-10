@@ -9,6 +9,7 @@ use serde_json::json;
 use std::{
     env, fs,
     io::{IsTerminal, Write},
+    net::TcpStream,
     path::PathBuf,
     process::{Command, ExitCode},
     sync::{
@@ -72,28 +73,87 @@ pub(crate) fn shell(name: Option<&str>, command: &str) -> io::Result<(&'static s
     Ok((name, path))
 }
 
-fn address(root: &Path, agent: Agent, shell: &str) -> io::Result<(PathBuf, String)> {
+/// The host answers this to a second caller while it runs a command.
+const BUSY: &str = "Terminal tab is busy";
+const DEFAULT_TABS: usize = 3;
+const MAX_TABS: usize = 8;
+
+/// Tabs each agent may use per project and shell: `agentTerminals` in
+/// `~/.owlr/preferences.json`, like the `owlr.agentTerminals` editor setting.
+fn tab_limit() -> usize {
+    env::home_dir()
+        .and_then(|home| fs::read(home.join(".owlr/preferences.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|prefs| prefs["agentTerminals"].as_u64())
+        .map_or(DEFAULT_TABS, |n| {
+            usize::try_from(n).unwrap_or(MAX_TABS).clamp(1, MAX_TABS)
+        })
+}
+
+/// The registration file of a tab and the Windows Terminal window of its
+/// project. The first tab keeps the name earlier versions used.
+fn address(root: &Path, agent: Agent, shell: &str, slot: usize) -> io::Result<(PathBuf, String)> {
     let registry = env::home_dir()
         .ok_or_else(|| io::Error::other("missing home directory"))?
         .join(".owlr/terminals");
     let hash_file = listener::entry(&registry, &root.canonicalize()?);
     let hash = hash_file.file_stem().unwrap().to_string_lossy();
-    let path = registry.join(format!("{hash}-{}-{shell}.json", agent_info(agent).0));
-    Ok((path, format!("owlr-{}", &hash[..16])))
+    let id = agent_info(agent).0;
+    let name = match slot {
+        0 => format!("{hash}-{id}-{shell}.json"),
+        n => format!("{hash}-{id}-{shell}-{}.json", n + 1),
+    };
+    Ok((registry.join(name), format!("owlr-{}", &hash[..16])))
 }
 
-pub(crate) fn connect(
+/// Sends the command to the first free tab of the agent. Commands run one
+/// after another reach the first tab and its shell state. When every open tab
+/// is busy the next one opens, and beyond the limit the command waits.
+pub(crate) fn submit(
     cwd: &Path,
     agent: Agent,
     requested: Option<&str>,
     command: &str,
-) -> io::Result<TcpStream> {
+) -> io::Result<(crate::terminal::Reader, serde_json::Value)> {
+    let root = project_root(cwd);
+    let (shell, program) = shell(requested, command)?;
+    let mut announced = false;
+    loop {
+        let mut closed = None;
+        for slot in 0..tab_limit() {
+            let (path, _) = address(root, agent, shell, slot)?;
+            let Ok(stream) = listener::connect_at(&path) else {
+                closed.get_or_insert(slot);
+                continue;
+            };
+            let answer = crate::terminal::submit(stream, agent, command)?;
+            if answer.1["error"] != BUSY {
+                return Ok(answer);
+            }
+        }
+        if let Some(slot) = closed {
+            let stream = open(root, agent, shell, &program, slot)?;
+            let answer = crate::terminal::submit(stream, agent, command)?;
+            // Another caller may have taken the new tab first.
+            if answer.1["error"] != BUSY {
+                return Ok(answer);
+            }
+        }
+        if !announced {
+            eprintln!("owlr run: every terminal tab of this agent is busy; waiting for a free tab");
+            announced = true;
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn project_root(cwd: &Path) -> &Path {
     let home = env::home_dir();
     let ancestors = || {
         cwd.ancestors()
             .take_while(|dir| Some(*dir) != home.as_deref())
     };
-    let root = ancestors()
+    ancestors()
         .find(|dir| {
             [".git", ".codex", ".claude", "AGENTS.md"]
                 .iter()
@@ -106,9 +166,18 @@ pub(crate) fn connect(
                     .any(|m| dir.join(m).is_file())
             })
         })
-        .unwrap_or(cwd);
-    let (shell, program) = shell(requested, command)?;
-    let (path, window) = address(root, agent, shell)?;
+        .unwrap_or(cwd)
+}
+
+/// Connects to the tab in `slot`, opening it in Windows Terminal when absent.
+fn open(
+    root: &Path,
+    agent: Agent,
+    shell: &str,
+    program: &Path,
+    slot: usize,
+) -> io::Result<TcpStream> {
+    let (path, window) = address(root, agent, shell, slot)?;
     if let Ok(stream) = listener::connect_at(&path) {
         return Ok(stream);
     }
@@ -141,7 +210,10 @@ pub(crate) fn connect(
                         "pwsh" => "PowerShell 7",
                         _ => "cmd",
                     };
-                    let title = format!("{label} {shell_label}");
+                    let title = match slot {
+                        0 => format!("{label} {shell_label}"),
+                        n => format!("{label} {shell_label} ({})", n + 1),
+                    };
                     let mut child = Command::new(wt)
                         .args(["-w", &window, "new-tab", "-d"])
                         .arg(root)
@@ -154,7 +226,8 @@ pub(crate) fn connect(
                         ])
                         .arg(env::current_exe()?)
                         .args(["_terminal-host", shell, id])
-                        .arg(&program)
+                        .arg(program)
+                        .arg(slot.to_string())
                         .spawn()?;
                     // Some Windows Terminal launchers forward to an existing process and exit immediately.
                     if let Some(status) = child.try_wait()?
@@ -186,8 +259,13 @@ struct Request {
     command: String,
 }
 
-pub(crate) fn host(shell: &str, agent: &str, program: &str) -> ExitCode {
-    let result = serve(shell, agent, Path::new(program));
+pub(crate) fn host(shell: &str, agent: &str, program: &str, slot: &str) -> ExitCode {
+    let result = slot
+        .parse::<usize>()
+        .ok()
+        .filter(|&slot| slot < MAX_TABS)
+        .ok_or_else(|| io::Error::other("invalid terminal tab"))
+        .and_then(|slot| serve(shell, agent, Path::new(program), slot));
     if let Err(error) = result {
         eprintln!("Terminal session: {error}");
         ExitCode::FAILURE
@@ -196,14 +274,14 @@ pub(crate) fn host(shell: &str, agent: &str, program: &str) -> ExitCode {
     }
 }
 
-fn serve(shell: &str, id: &str, program: &Path) -> io::Result<()> {
+fn serve(shell: &str, id: &str, program: &Path, slot: usize) -> io::Result<()> {
     let agent = match id {
         "codex" => Agent::Codex,
         "claude-code" => Agent::ClaudeCode,
         "generic" => Agent::Generic,
         _ => return Err(io::Error::other("unknown terminal agent")),
     };
-    let (path, _) = address(&env::current_dir()?, agent, shell)?;
+    let (path, _) = address(&env::current_dir()?, agent, shell, slot)?;
     let mut session = session::Session::start(shell, program)?;
     let registry = listener::register(path)?;
     let socket = registry.socket.try_clone()?;
@@ -229,7 +307,7 @@ fn serve(shell: &str, id: &str, program: &Path) -> io::Result<()> {
                 continue;
             };
             if running.swap(true, Ordering::AcqRel) {
-                let _ = write_line(&mut stream, &json!({"error":"Terminal tab is busy"}));
+                let _ = write_line(&mut stream, &json!({ "error": BUSY }));
                 continue;
             }
             if write_line(&mut stream, &json!({"started":true})).is_err() {

@@ -2,8 +2,8 @@ import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as vscode from "vscode";
+import type { Reply, Slot } from "./terminal-pool";
 
-type Reply = { started: true } | { output: string } | { exit: number } | { error: string };
 export type TerminalAgent = "codex" | "claude-code" | "generic";
 const tabs = {
     codex: { name: "Codex PowerShell", color: new vscode.ThemeColor("owlr.codexTerminal") },
@@ -37,7 +37,8 @@ function waitForShell(terminal: vscode.Terminal): Promise<vscode.TerminalShellIn
     });
 }
 
-export class AgentTerminal implements vscode.Disposable {
+/** One tab of an agent: the first is "Codex PowerShell", the next "Codex PowerShell 2". */
+export class AgentTerminal implements Slot, vscode.Disposable {
     private terminal?: vscode.Terminal;
     private running?: vscode.TerminalShellExecution;
     private claimed = false;
@@ -48,23 +49,35 @@ export class AgentTerminal implements vscode.Disposable {
             if (e.terminal === this.terminal) this.running = e.execution;
         }),
         vscode.window.onDidEndTerminalShellExecution(e => {
-            if (e.execution === this.running) this.running = undefined;
+            if (e.execution !== this.running) return;
+            this.running = undefined;
+            // A command the user typed in the tab may have held back a queued one.
+            if (!this.claimed) this.wake();
         }),
         vscode.window.onDidCloseTerminal(t => {
-            if (t === this.terminal) { this.terminal = undefined; this.running = undefined; this.initialized = undefined; }
+            if (t !== this.terminal) return;
+            this.terminal = undefined; this.running = undefined; this.initialized = undefined;
+            if (!this.claimed) this.wake();
         })
     ];
 
-    constructor(private readonly cwd: string, private readonly owner: TerminalAgent) {}
+    constructor(private readonly cwd: string, private readonly owner: TerminalAgent,
+        private readonly index = 0, private readonly wake: () => void = () => undefined) {}
+
+    get idle() { return !this.claimed && !this.running && !this.disposed; }
 
     async run(command: string, reply: (message: Reply) => Promise<void>) {
-        const tab = tabs[this.owner];
+        const tab = { ...tabs[this.owner] };
+        if (this.index) tab.name += " " + (this.index + 1);
         if (this.claimed || this.running) { await reply({ error: tab.name + " is busy" }); return; }
         this.claimed = true;
         try {
             if (this.disposed || !vscode.workspace.isTrusted) throw new Error("Trusted workspace required");
+            // The tab is a real TTY, so git and gh would open an interactive pager
+            // that waits for a key no agent can press. Both treat "cat" as no pager.
             this.terminal ??= vscode.window.createTerminal({
                 ...tab, cwd: this.cwd, shellPath: powerShell(), isTransient: true,
+                env: { GIT_PAGER: "cat", GH_PAGER: "cat" },
                 location: vscode.TerminalLocation.Panel, iconPath: new vscode.ThemeIcon("terminal-powershell")
             });
             const terminal = this.terminal;

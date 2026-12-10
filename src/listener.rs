@@ -109,6 +109,35 @@ pub fn connect(cwd: &Path) -> io::Result<TcpStream> {
     ))
 }
 
+/// One connection to each listener that owns any of `dirs`, chosen for every
+/// directory as `connect` would choose it. A directory that does not exist yet
+/// belongs to the workspace of its nearest existing ancestor.
+pub fn connect_each(dirs: impl IntoIterator<Item = PathBuf>) -> Vec<TcpStream> {
+    let mut chosen = std::collections::HashSet::new();
+    let mut streams = Vec::new();
+    for dir in dirs {
+        let Some(dir) = dir.ancestors().find_map(|d| d.canonicalize().ok()) else {
+            continue;
+        };
+        'dir: for root in dir.ancestors() {
+            for editor in [Editor::VsCode, Editor::Antigravity] {
+                let Ok(path) = editor.endpoint(root) else {
+                    continue;
+                };
+                if chosen.contains(&path) {
+                    break 'dir;
+                }
+                if let Ok(stream) = connect_at(&path) {
+                    chosen.insert(path);
+                    streams.push(stream);
+                    break 'dir;
+                }
+            }
+        }
+    }
+    streams
+}
+
 pub(crate) fn connect_at(path: &Path) -> io::Result<TcpStream> {
     let endpoint: Endpoint = serde_json::from_slice(&fs::read(path)?)?;
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
