@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/logo/owlr.svg" width="112" alt="owlr logo: an owl with one orange eye for Claude Code and one blue eye for Codex">
+  <img src="vscode/media/icon.png" width="112" alt="owlr logo: an owl with one orange eye for Claude Code and one blue eye for Codex">
 </p>
 
 <h1 align="center">owlr</h1>
