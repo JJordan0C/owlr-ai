@@ -191,12 +191,13 @@ const message = "users.get('/string', handler)";
 import { Hono as Server } from 'hono';
 const api = new Server<{ Bindings: Record<string, string> }>().basePath('/v2');
 const items = new Server().basePath('/items');
-api.route('/shop', items);
 items
     .delete(
         '/:id',
         (c) => c.json({})
     );
+api.route('/shop', items);
+items.get('/late', ping);
 api.all('/ping', ping);
 const cyclicLeft = new Server();
 const cyclicRight = new Server();
@@ -215,6 +216,7 @@ fetch('/api/users/me');
 fetch('/legacy/users/42');
 fetch('/api/users', { method: 'POST' });
 fetch('/v2/shop/items/11', { method: 'DELETE' });
+fetch('/v2/shop/items/late');
 fetch('/v2/ping', { method: 'HEAD' });
 fetch('/v2/shop/items/11');
 "#,
@@ -237,8 +239,61 @@ fetch('/v2/shop/items/11');
             Some("GET /legacy/users/:id"),
             Some("POST /api/users"),
             Some("DELETE /v2/shop/items/:id"),
+            None,
             Some("ALL /v2/ping"),
             None,
+        ]
+    );
+}
+
+#[test]
+fn hono_mounts_copy_only_routes_registered_at_each_mount() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.ts"),
+        r#"
+import { Hono } from 'hono';
+const app = new Hono().basePath('/api');
+const middle = new Hono();
+const leaf = new Hono();
+leaf.get('/early', handler);
+app.route('/before-inner', middle);
+middle.route('/child', leaf);
+leaf.get('/late', handler);
+app.route('/first', middle);
+middle.route('/child', leaf);
+app.route('/second', middle);
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.ts"),
+        r#"
+fetch('/api/before-inner/child/early');
+fetch('/api/first/child/early');
+fetch('/api/first/child/late');
+fetch('/api/second/child/early');
+fetch('/api/second/child/late');
+"#,
+    )
+    .unwrap();
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            None,
+            Some("GET /api/first/child/early"),
+            None,
+            Some("GET /api/second/child/early"),
+            Some("GET /api/second/child/late"),
         ]
     );
 }

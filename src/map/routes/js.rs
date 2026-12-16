@@ -68,6 +68,12 @@ enum Framework {
     Hono,
 }
 
+struct Mount<'a> {
+    parent: &'a str,
+    path: &'a str,
+    at: usize,
+}
+
 /// Matches straightforward bindings and registrations in one module. It does not
 /// guess the value of imports from user modules or dynamically built paths.
 pub(super) fn scan(file: &str, text: &str) -> Vec<Route> {
@@ -203,7 +209,7 @@ pub(super) fn scan(file: &str, text: &str) -> Vec<Route> {
         apps.insert(*name, (framework, base));
     }
 
-    let mut mounts: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
+    let mut mounts: BTreeMap<&str, Vec<Mount<'_>>> = BTreeMap::new();
     let mut declarations = Vec::new();
     let mut braces = 0usize;
     for i in 0..ts.len() {
@@ -242,7 +248,11 @@ pub(super) fn scan(file: &str, text: &str) -> Vec<Route> {
                 && apps.get(child).is_some_and(|(f, _)| f == framework)
                 && app != child
             {
-                mounts.entry(child).or_default().push((app, path));
+                mounts.entry(child).or_default().push(Mount {
+                    parent: app,
+                    path,
+                    at: i,
+                });
             }
             continue;
         }
@@ -256,15 +266,29 @@ pub(super) fn scan(file: &str, text: &str) -> Vec<Route> {
             [N(name), P(')'), ..] => format!("{file}#{name}"),
             _ => format!("{file}#{app}.{method}"),
         };
-        declarations.push((*app, verb, *path, handler));
+        declarations.push((*app, verb, *path, handler, i));
     }
 
     let mut routes = BTreeSet::new();
-    let mut expanded = BTreeMap::new();
-    for (app, method, path, handler) in declarations {
-        let prefixes = expanded
-            .entry(app)
-            .or_insert_with(|| prefixes(app, &apps, &mounts, &mut BTreeSet::new(), &mut 1024));
+    let mut express_prefixes = BTreeMap::new();
+    for (app, method, path, handler, at) in declarations {
+        let hono_prefixes;
+        let prefixes = match apps[app].0 {
+            Framework::Express => express_prefixes.entry(app).or_insert_with(|| {
+                prefixes(app, &apps, &mounts, None, &mut BTreeSet::new(), &mut 1024)
+            }),
+            Framework::Hono => {
+                hono_prefixes = prefixes(
+                    app,
+                    &apps,
+                    &mounts,
+                    Some(at),
+                    &mut BTreeSet::new(),
+                    &mut 1024,
+                );
+                &hono_prefixes
+            }
+        };
         for prefix in prefixes.iter() {
             routes.insert(Route {
                 method: method.clone(),
@@ -308,7 +332,8 @@ fn static_path(path: &str) -> bool {
 fn prefixes<'a>(
     app: &'a str,
     apps: &BTreeMap<&str, (Framework, &str)>,
-    mounts: &BTreeMap<&'a str, Vec<(&'a str, &'a str)>>,
+    mounts: &BTreeMap<&'a str, Vec<Mount<'a>>>,
+    registered_at: Option<usize>,
     seen: &mut BTreeSet<&'a str>,
     budget: &mut usize,
 ) -> BTreeSet<String> {
@@ -319,12 +344,24 @@ fn prefixes<'a>(
     *budget -= 1;
     let (_, base) = apps[app];
     let result = if let Some(parents) = mounts.get(app) {
-        parents
+        // Express mounts a live router. Hono instead copies the routes
+        // already registered on its child; an ancestor mount also has to
+        // come after the inner mount that copied this route. Mounts are
+        // collected in source order.
+        let start = registered_at.map_or(0, |at| parents.partition_point(|mount| mount.at <= at));
+        parents[start..]
             .iter()
-            .flat_map(|(parent, path)| {
-                prefixes(parent, apps, mounts, seen, budget)
-                    .into_iter()
-                    .map(move |p| join(&join(&p, path), base))
+            .flat_map(|mount| {
+                prefixes(
+                    mount.parent,
+                    apps,
+                    mounts,
+                    registered_at.map(|_| mount.at),
+                    seen,
+                    budget,
+                )
+                .into_iter()
+                .map(move |p| join(&join(&p, mount.path), base))
             })
             .take(128)
             .collect()
