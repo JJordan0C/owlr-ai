@@ -5,6 +5,9 @@
 ### Added
 
 - `owlr status` reports Gemini CLI hook health in its own section, separate from Antigravity Desktop. It shows how many Owlr hooks are active and whether the settings are missing, disabled or unreadable.
+- Filter Last AI Changes and Browse Change Groups by agent with the filter icon in
+  the view. Each workspace remembers the selection, and live playback keeps
+  following the agent you chose.
 
 ### Changed
 
