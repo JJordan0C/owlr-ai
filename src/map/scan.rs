@@ -17,6 +17,7 @@ const SKIP_DIRS: &[&str] = &[
     "coverage",
     "vendor",
     "__pycache__",
+    "venv",
 ];
 const CODE_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 const MAX_TEXT: u64 = 1 << 20;
