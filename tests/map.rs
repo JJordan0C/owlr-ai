@@ -160,3 +160,66 @@ fn diffs_migrations_and_ignores_unrelated_sql() {
         }])
     );
 }
+
+#[test]
+fn maps_fastapi_decorators_and_links_client_calls() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(
+        root.join("server.py"),
+        r#"
+from fastapi import FastAPI, APIRouter as Router
+from unrelated import Other
+app = FastAPI()
+router = Router(prefix="/api")
+unknown = Router(prefix=get_prefix())
+other = Other()
+
+"""
+@app.get('/ghost')
+def fake(): ...
+"""
+# @app.get("/comment")
+@app.get("/health")
+def health(): ...
+
+@router.get('/items/{item_id:int}')
+@router.delete('/items/{item_id}')
+async def item(item_id: int): ...
+
+@router.get('/unsupported/{remaining:path}')
+def fallback(): ...
+
+@unknown.get('/unknown')
+def unknown_prefix(): ...
+
+@other.get('/not-fastapi')
+def unrelated(): ...
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("client.js"),
+        "fetch('/health'); fetch('/api/items/4'); fetch('/api/items/4', { method: 'DELETE' }); fetch('/ghost');",
+    )
+    .unwrap();
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let routes = model["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 3, "{routes:?}");
+    assert!(routes.iter().all(|route| route["file"] == "server.py"));
+    let linked: Vec<_> = model["clientCalls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["route"].as_str())
+        .collect();
+    assert_eq!(
+        linked,
+        [
+            Some("GET /health"),
+            Some("GET /api/items/:item_id"),
+            Some("DELETE /api/items/:item_id"),
+            None,
+        ]
+    );
+}

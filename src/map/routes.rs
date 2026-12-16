@@ -7,6 +7,9 @@ use super::{
     scan::{Project, is_identifier, normalize_target, path_matches, string_at},
 };
 
+mod fastapi;
+pub use fastapi::scan as scan_fastapi;
+
 const NEST_METHODS: &[(&str, &str)] = &[
     ("@Get(", "GET"),
     ("@Post(", "POST"),

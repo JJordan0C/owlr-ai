@@ -97,6 +97,15 @@ pub fn build(root: &Path) -> Result<Model, String> {
         }
         routes.extend(found);
     }
+    for (file, text) in project.python_files() {
+        if !indexed_files.contains(file) {
+            let found = routes::scan_fastapi(file, text);
+            if !found.is_empty() {
+                model.sources.insert("route-scan".to_string());
+            }
+            routes.extend(found);
+        }
+    }
     routes.sort();
     routes.dedup_by(|a, b| a.method == b.method && a.path == b.path);
     model.routes = routes;
