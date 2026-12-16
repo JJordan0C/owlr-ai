@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Project Map detects static Express and Hono HTTP routes and links matching client requests.
+
 ### Changed
 
 - Browse Change Groups shows each group's file count, like the Last AI Changes view.
