@@ -440,6 +440,15 @@ another program consumes the output.
 | `owlr map [ROOT] [--format json\|mermaid] [--view all\|architecture\|data\|pages] [--out FILE]` | Print the project structure: modules, database, pages, routes. |
 | `owlr map diff OLD.json NEW.json [--format text\|json]` | Compare two structure snapshots. |
 
+#### Collect Open Tabs (VS Code)
+
+You can group and set aside open editor tabs at any time—even without an active agent session:
+
+1. Run **Owlr AI: Collect Open Tabs**.
+2. Select `src/cart.ts` and `src/checkout.ts` in the picker and confirm the selection.
+3. Enter `Checkout review` and confirm. Only the selected, saved, unpinned workspace file tabs close. Unselected, dirty and pinned tabs stay open.
+4. Reopen `src/checkout.ts` from **Last AI Changes** or **Owlr AI: Browse Change Groups**.
+
 ### Project map
 
 `owlr map` builds a structural view of a project without any AI: the modules
@@ -507,7 +516,7 @@ is deterministic, the webview only draws it.
 | `patch.ts` | Turns Claude `structuredPatch`, Codex `*** Begin Patch` and Codex Desktop unified diffs into `FileChange` → `LineEdit[]`, resolved against the file on disk. |
 | `replay.ts` | Reconstructs the *pre-edit* text from the final text plus the edits, then yields it back character by character; deleted whole lines are selected, then removed at once. Pure, fully unit-tested. |
 | `playback.ts` | Drives the replay in a read-only virtual document (`owlr-playback:` scheme), with a caret tagged with the agent name and the speed/pause/skip status-bar buttons. |
-| `groups.ts` | The **Last AI Changes** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser and *Collect Open Tabs*. |
+| `groups.ts` | The **Last AI Changes** tree view: every edit is recorded under `session/turn`, so one prompt becomes one group of files. Also the quick-pick browser, the agent filter and *Collect Open Tabs*. |
 | `map-layout.ts` | Positions the map views from one snapshot, or the union of two with each element marked added, changed, removed or same. Pure and deterministic, unit-tested. |
 | `map-panel.ts` | The **Owlr Map** webview panel: view, prompt and folder selection, live activity. `media/map.js` draws the scene as SVG. |
 | `structure.ts` | Structure snapshots around agent edits (`owlr map`, debounced, one at a time) and the per-group structural diff shown under **Structure**. Pure scheduling logic, unit-tested with a fake runner. |
@@ -533,6 +542,13 @@ Show Controls** to open the controls beside your code.
   agents** to start setup. Apps Owlr could not find are listed separately.
 - **Settings** contains your preferences, a shortcut to Owlr's VS Code settings
   and **Versions & updates**.
+
+To review one agent's work while following another, select the filter icon in
+**Last AI Changes** and tick one or more agents. The view and **Owlr AI: Browse
+Change Groups** then list only their groups. While a filter is active its icon is
+filled and the selected agents appear next to the view title. The workspace
+remembers the selection. Choose **All agents** to see the full history again,
+including groups with no agent recorded.
 
 Select the **TEST** badge or open **Settings → Versions & updates** to check
 **Extension** and **CLI in use** for build badges and
