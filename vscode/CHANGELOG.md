@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ignore `fetch(...)` examples inside JavaScript and TypeScript comments and
+  string literals when scanning client API calls in Project Map.
+
 ## 0.1.29 - 2026-12-18
 
 ### Fixed
