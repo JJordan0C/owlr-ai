@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Project Map now reads SQL enum values such as `'can''t'` as a single value, `can't`.
+
 ## 0.1.29 - 2026-12-18
 
 ### Fixed
