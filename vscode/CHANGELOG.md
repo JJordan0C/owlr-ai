@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
+
 ## 0.1.28 - 2026-12-18
 
 ### Getting started with this release
