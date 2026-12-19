@@ -9,6 +9,7 @@
 - Mermaid ER diagrams show tables such as `order-items` and
   `n_order_2ditems` as separate entities instead of merging them into one.
 - Project Map now reads SQL enum values such as `'can''t'` as a single value, `can't`.
+- Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
 
 ## 0.1.29 - 2026-12-18
 
