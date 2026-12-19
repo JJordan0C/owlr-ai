@@ -5,6 +5,19 @@ use std::{collections::BTreeMap, fmt::Write as _};
 
 const VIEWS: &[&str] = &["architecture", "data", "pages"];
 
+/// Accepts `all` or one of the diagram views, so a caller can reject a typo
+/// before building the model.
+pub fn check_view(view: &str) -> Result<(), String> {
+    if view == "all" || VIEWS.contains(&view) {
+        return Ok(());
+    }
+    Err(unknown_view(view))
+}
+
+fn unknown_view(view: &str) -> String {
+    format!("unknown view {view}: expected all, {}", VIEWS.join(", "))
+}
+
 pub fn render(model: &Model, view: &str) -> Result<String, String> {
     match view {
         "architecture" => Ok(architecture(model)),
@@ -17,7 +30,7 @@ pub fn render(model: &Model, view: &str) -> Result<String, String> {
             }
             Ok(out)
         }
-        _ => Err(format!("unknown view {view}: expected all, {}", VIEWS.join(", "))),
+        _ => Err(unknown_view(view)),
     }
 }
 
@@ -75,9 +88,16 @@ fn architecture(model: &Model) -> String {
 
 fn data(model: &Model) -> String {
     // Table names are entity names when they are plain identifiers, as
-    // schema names almost always are.
+    // schema names almost always are. A plain name that starts with the
+    // id() prefix is encoded too: id() output always starts with `n_`,
+    // so encoded names can never collide with a passed-through name, and
+    // a real table called e.g. `n_order_2ditems` stays distinct from the
+    // encoding of `order-items`. The same closure names declarations
+    // and both ends of every relationship.
     let entity = |name: &str| -> String {
-        if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { name.to_string() } else { id(name) }
+        let plain = !name.starts_with("n_")
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if plain { name.to_string() } else { id(name) }
     };
     let mut out = String::from("erDiagram
 ");
