@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- Mermaid ER diagrams show tables such as `order-items` and
+  `n_order_2ditems` as separate entities instead of merging them into one.
+
 ## 0.1.29 - 2026-12-18
 
 ### Fixed
