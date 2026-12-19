@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `owlr map` now rejects an unknown `--format` or `--view` value with the
+  accepted choices before it checks the setup, lists files or writes `--out`.
 - Mermaid ER diagrams show tables such as `order-items` and
   `n_order_2ditems` as separate entities instead of merging them into one.
 
