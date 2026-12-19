@@ -343,6 +343,52 @@ fn pages_differing_only_in_punctuation_get_distinct_mermaid_ids() {
 }
 
 #[test]
+fn distinct_tables_get_distinct_mermaid_er_ids() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let migrations = root.join("migrations");
+    fs::create_dir_all(&migrations).unwrap();
+    fs::write(
+        migrations.join("001.sql"),
+        "CREATE TABLE \"order-items\" (id INTEGER PRIMARY KEY, sku TEXT);\n\
+         CREATE TABLE n_order_2ditems (\n           id INTEGER PRIMARY KEY,\n           order_item_id INTEGER REFERENCES \"order-items\"(id)\n         );\n\
+         CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT);",
+    )
+    .unwrap();
+
+    let export = || {
+        String::from_utf8(map(root, &[".", "--format", "mermaid", "--view", "data"])).unwrap()
+    };
+    let first = export();
+    assert_eq!(first, export(), "output must be stable");
+
+    // The hyphenated name is encoded by id(), and a real table whose name
+    // already looks like that encoding must not collapse onto it.
+    let hyphenated = "n_order_2ditems";
+    let lookalike = "n_n_5forder_5f2ditems";
+    assert_ne!(hyphenated, lookalike);
+    assert!(first.contains(&format!("  {hyphenated} {{")), "{first}");
+    assert!(first.contains(&format!("  {lookalike} {{")), "{first}");
+    // The foreign key connects the two different entities, in that direction.
+    assert!(
+        first.contains(&format!("  {lookalike} }}o--|| {hyphenated} : \"order_item_id\"\n")),
+        "{first}"
+    );
+    assert!(!first.contains(&format!("  {hyphenated} }}o--|| {hyphenated} ")), "{first}");
+    // Ordinary table names stay readable and unchanged.
+    assert!(first.contains("  customers {"), "{first}");
+
+    // The JSON snapshot keeps the real table names.
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    assert!(model["tables"].get("order-items").is_some(), "{model}");
+    assert!(model["tables"].get("n_order_2ditems").is_some(), "{model}");
+    assert_eq!(
+        model["relations"],
+        json!([{"from": "n_order_2ditems.order_item_id", "to": "order-items.id"}])
+    );
+}
+
+#[test]
 fn diffs_migrations_and_ignores_unrelated_sql() {
     let work = tempfile::tempdir().unwrap();
     let root = work.path();
@@ -706,4 +752,41 @@ fn confirmed_router_styles_follow_mounts_across_files_and_unconfirmed_ones_stay_
         "routeStyles":{"api":[]},"reviewed":[]}}).to_string()).unwrap();
     let model: Value = serde_json::from_slice(&map(root, &[])).unwrap();
     assert_eq!(route_keys(&model), ["GET /orders/:id scan"]);
+}
+
+#[test]
+fn unknown_formats_and_views_are_rejected_before_a_scan() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    fs::write(root.join("main.py"), "print('hello')\n").unwrap();
+    fs::write(root.join("kept.txt"), "previous output").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_owlr")).current_dir(root).arg("map").args(args).output().unwrap()
+    };
+
+    // The folder has no assisted setup. A typo is reported before that check
+    // and before the inventory is written.
+    for (args, message) in [
+        (&["--format", "jsoon"][..], "unknown format jsoon: expected json, mermaid, inventory"),
+        (&["--format", "inventory", "--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--format", "mermaid", "--view", "banana"], "unknown view banana: expected all, architecture, data, pages"),
+        (&["--format", "text"], "unknown format text: expected json, mermaid, inventory"),
+        (&["--assist-plan", "--format", "jsoon"], "unknown format jsoon: expected json, mermaid, inventory"),
+    ] {
+        let output = run(&[args, &["--out", "kept.txt"]].concat());
+        assert!(!output.status.success(), "{args:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&output.stdout));
+        assert_eq!(String::from_utf8_lossy(&output.stderr).trim_end(), format!("owlr map: {message}"), "{args:?}");
+        assert_eq!(fs::read_to_string(root.join("kept.txt")).unwrap(), "previous output", "{args:?}");
+    }
+
+    // Valid choices keep working: an inventory needs no assisted setup, and
+    // each Mermaid view renders once the project is set up.
+    let inventory = run(&["--format", "inventory", "--view", "all"]);
+    assert!(inventory.status.success(), "{}", String::from_utf8_lossy(&inventory.stderr));
+    assert!(serde_json::from_slice::<Value>(&inventory.stdout).is_ok());
+    for view in ["all", "architecture", "data", "pages"] {
+        assert!(!map(root, &["--format", "mermaid", "--view", view]).is_empty(), "{view}");
+    }
 }
