@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map diffs now report values added to or removed from an existing
+  enum, in the summary and the line-by-line report, instead of only
+  reporting whole enums appearing or disappearing.
+
 ## 0.1.29 - 2026-12-18
 
 ### Fixed

@@ -25,6 +25,10 @@ pub struct Section {
     pub columns: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub enums: BTreeMap<String, Vec<String>>,
+    /// Values of enums present in both snapshots. A whole new or dropped
+    /// enum is listed under `enums` only, never here as well.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub enum_values: BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub relations: Vec<Relation>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -70,13 +74,40 @@ pub fn compare(old: &Model, new: &Model) -> Difference {
     }
     d.removed.documents.extend(old.document_models.keys().filter(|id| !new.document_models.contains_key(*id)).cloned());
     for (name, values) in &new.enums {
-        if !old.enums.contains_key(name) {
-            d.added.enums.insert(name.clone(), values.clone());
+        match old.enums.get(name) {
+            None => {
+                d.added.enums.insert(name.clone(), values.clone());
+            }
+            Some(before) => {
+                // Values are compared as a set in declared order, so
+                // reordering an enum without adding or dropping a value
+                // is not a structural change.
+                let added: Vec<String> = values
+                    .iter()
+                    .filter(|value| !before.contains(value))
+                    .cloned()
+                    .collect();
+                if !added.is_empty() {
+                    d.added.enum_values.insert(name.clone(), added);
+                }
+            }
         }
     }
     for (name, values) in &old.enums {
-        if !new.enums.contains_key(name) {
-            d.removed.enums.insert(name.clone(), values.clone());
+        match new.enums.get(name) {
+            None => {
+                d.removed.enums.insert(name.clone(), values.clone());
+            }
+            Some(after) => {
+                let removed: Vec<String> = values
+                    .iter()
+                    .filter(|value| !after.contains(value))
+                    .cloned()
+                    .collect();
+                if !removed.is_empty() {
+                    d.removed.enum_values.insert(name.clone(), removed);
+                }
+            }
         }
     }
     // A renamed column renames its relations too: compare them after the rename.
@@ -241,6 +272,8 @@ fn summary(d: &Difference, old: &Model, new: &Model) -> String {
     count(d.changed.renamed_columns.len(), "", "column renamed", "columns renamed");
     count(d.added.enums.len(), "+", "enum", "enums");
     count(d.removed.enums.len(), "-", "enum", "enums");
+    count(d.added.enum_values.values().map(Vec::len).sum(), "+", "enum value", "enum values");
+    count(d.removed.enum_values.values().map(Vec::len).sum(), "-", "enum value", "enum values");
     count(d.added.routes.len(), "+", "route", "routes");
     count(d.removed.routes.len(), "-", "route", "routes");
     count(d.added.pages.len(), "+", "page", "pages");
@@ -282,6 +315,11 @@ pub fn text(d: &Difference) -> String {
         }
         for (name, values) in &section.enums {
             line(format!("{sign} enum {name} ({})", values.join(", ")));
+        }
+        for (name, values) in &section.enum_values {
+            for value in values {
+                line(format!("{sign} enum value {name}.{value}"));
+            }
         }
         for relation in &section.relations {
             line(format!("{sign} relation {} → {}", relation.from, relation.to));
@@ -325,4 +363,68 @@ pub fn text(d: &Difference) -> String {
     }
     line(format!("Summary: {}", d.summary));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(enums: &[(&str, &[&str])]) -> Model {
+        Model {
+            enums: enums
+                .iter()
+                .map(|(name, values)| {
+                    (
+                        (*name).to_string(),
+                        values.iter().map(|value| (*value).to_string()).collect(),
+                    )
+                })
+                .collect(),
+            ..Model::default()
+        }
+    }
+
+    #[test]
+    fn enum_values_added_and_removed_are_reported() {
+        let old = model(&[("OrderStatus", &["PENDING", "PAID", "CANCELLED"])]);
+        let new = model(&[("OrderStatus", &["PENDING", "PAID", "REFUNDED", "SHIPPED"])]);
+        let d = compare(&old, &new);
+        assert_eq!(
+            d.added.enum_values["OrderStatus"],
+            ["REFUNDED", "SHIPPED"]
+        );
+        assert_eq!(d.removed.enum_values["OrderStatus"], ["CANCELLED"]);
+        assert!(d.added.enums.is_empty() && d.removed.enums.is_empty());
+        assert_eq!(d.summary, "+2 enum values, -1 enum value");
+        let report = text(&d);
+        assert!(report.contains("+ enum value OrderStatus.REFUNDED\n"), "{report}");
+        assert!(report.contains("- enum value OrderStatus.CANCELLED\n"), "{report}");
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json["added"]["enumValues"]["OrderStatus"][0], "REFUNDED");
+        assert_eq!(json["removed"]["enumValues"]["OrderStatus"][0], "CANCELLED");
+    }
+
+    #[test]
+    fn whole_enums_are_single_events_and_reordering_is_quiet() {
+        let old = model(&[("OrderStatus", &["PENDING", "PAID"]), ("Role", &["A", "B"])]);
+        let new = model(&[("OrderStatus", &["PAID", "PENDING"]), ("Tier", &["FREE", "PRO"])]);
+        let d = compare(&old, &new);
+        assert_eq!(d.added.enums["Tier"], ["FREE", "PRO"]);
+        assert_eq!(d.removed.enums["Role"], ["A", "B"]);
+        // The values of a whole new or dropped enum are not counted again,
+        // and the reordered enum reports nothing.
+        assert!(d.added.enum_values.is_empty() && d.removed.enum_values.is_empty());
+        assert_eq!(d.summary, "+1 enum, -1 enum");
+    }
+
+    #[test]
+    fn unchanged_enums_stay_quiet() {
+        let old = model(&[("OrderStatus", &["PENDING", "PAID"])]);
+        let d = compare(&old, &old.clone());
+        assert_eq!(d.summary, "no structural change");
+        assert_eq!(text(&d), "Summary: no structural change\n");
+        let json = serde_json::to_value(&d).unwrap();
+        assert!(json["added"].get("enumValues").is_none());
+        assert!(json["removed"].get("enumValues").is_none());
+    }
 }
