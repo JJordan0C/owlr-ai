@@ -29,6 +29,9 @@
 - Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
 - Ignore `fetch(...)` examples inside JavaScript and TypeScript comments and
   string literals when scanning client API calls in Project Map.
+- Raising `owlr.agentTerminals` in VS Code now starts waiting `owlr run`
+  commands at once, oldest first, instead of after a running command
+  finishes. Lowering it still lets running commands finish.
 
 ## 0.1.30 - 2026-12-19
 

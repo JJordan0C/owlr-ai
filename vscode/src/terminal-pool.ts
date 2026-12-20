@@ -39,6 +39,9 @@ export class TerminalPool {
         for (const slot of this.slots) slot.endSession(session);
     }
 
+    /** Starts waiting commands that now fit, for example after the limit increased. */
+    wake() { this.next(); }
+
     private take(): Slot | undefined {
         const limit = Math.max(1, Math.floor(this.limit()) || 1);
         // A lowered limit lets running commands finish and starts no new ones beyond it.

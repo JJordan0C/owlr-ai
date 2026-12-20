@@ -106,6 +106,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         overviewRulerLane: vscode.OverviewRulerLane.Center
     });
     const running = new Map<string, () => void>();
+    // The agent terminal pools of each running folder.
+    const terminalPools = new Map<string, Map<TerminalAgent, TerminalPool>>();
     const readTargets = new Map<string, ReadTarget>();
     let desktopReads: vscode.Disposable | undefined;
     const folderMonitors = new Map<string, { folder: vscode.WorkspaceFolder; update(): void; check(file: string): void }>();
@@ -731,6 +733,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         const child = spawn(exe, ["listen"], { cwd: root, env: { ...process.env, OWLR_LISTENER_IDE: ide }, windowsHide: true, stdio: "pipe" });
         const reader = createInterface({ input: child.stdout, crlfDelay: Infinity });
         const terminals = new Map<TerminalAgent, TerminalPool>();
+        terminalPools.set(key, terminals);
         let stopped = false;
         const client = new CodexConnection();
         const turns = new CodexTurns(client);
@@ -924,6 +927,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             stopMonitor();
             client.dispose();
             terminals.forEach(t => t.dispose());
+            terminalPools.delete(key);
             running.delete(key);
             starting.delete(key);
             ready.delete(key);
@@ -1044,6 +1048,10 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                     hideLives();
                 } else showLives();
                 updateStatus();
+            }
+            // A higher limit starts waiting commands at once. A lower one lets running commands finish.
+            if (event.affectsConfiguration("owlr.agentTerminals")) {
+                for (const pools of terminalPools.values()) pools.forEach(pool => pool.wake());
             }
             if (!event.affectsConfiguration("owlr.defaultFollow")) return;
             globalTarget = readDefault();

@@ -92,6 +92,63 @@ test("commands share the first idle tab and queue beyond the limit", async () =>
     await done("seven");
 });
 
+test("a higher limit starts the oldest waiting commands while a tab stays busy", async () => {
+    let limit = 1;
+    const { created, create, done } = tabs();
+    const pool = new TerminalPool(create, () => limit);
+    const { replies, reply } = recorder();
+    const run = (command, session) => pool.run(command, reply(command), session);
+
+    void run("one");
+    void run("two", "b");
+    void run("three");
+    void run("four");
+    await new Promise(setImmediate);
+    pool.endSession("b");
+    assert.deepEqual(replies, [["two", { queued: 1 }], ["three", { queued: 2 }], ["four", { queued: 3 }]]);
+
+    // "one" keeps running. A limit of 2 starts only the oldest waiting command.
+    limit = 2;
+    pool.wake();
+    await new Promise(setImmediate);
+    assert.deepEqual(created.map(t => t.ran), [["one"], ["two"]]);
+    assert.deepEqual(created[1].ended, ["b"]);
+    // Nothing starts twice and a new command still waits behind older ones.
+    pool.wake();
+    void run("five");
+    await new Promise(setImmediate);
+    assert.deepEqual(created.map(t => t.ran), [["one"], ["two"]]);
+    assert.deepEqual(replies.at(-1), ["five", { queued: 3 }]);
+
+    // Back at 1, both commands finish and the next starts only below the limit.
+    limit = 1;
+    pool.wake();
+    await done("two");
+    assert.deepEqual(replies.at(-1), ["two", { exit: 0 }]);
+    assert.deepEqual(created.map(t => t.ran), [["one"], ["two"]]);
+    await done("one");
+    assert.deepEqual(created.map(t => t.ran), [["one", "three"], ["two"]]);
+
+    // A larger increase starts several waiting commands in order.
+    limit = 3;
+    pool.wake();
+    await new Promise(setImmediate);
+    assert.deepEqual(created.map(t => t.ran), [["one", "three"], ["two", "four"], ["five"]]);
+    for (const command of ["three", "four", "five"]) await done(command);
+
+    // A closed pool starts nothing.
+    limit = 1;
+    void run("six");
+    void run("seven");
+    await new Promise(setImmediate);
+    pool.dispose();
+    limit = 2;
+    pool.wake();
+    await new Promise(setImmediate);
+    assert.deepEqual(created.map(t => t.ran), [["one", "three", "six"], ["two", "four"], ["five"]]);
+    assert.deepEqual(replies.at(-1), ["seven", { error: "Agent terminal closed" }]);
+});
+
 test("a tab the user frees wakes the queue and disposal answers waiting commands", async () => {
     const { created, create, done } = tabs();
     const pool = new TerminalPool(create, () => 1);
