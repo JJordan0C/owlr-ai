@@ -815,6 +815,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         void MapPanel.current?.update();
         running.set(key, () => {
             stopped = true;
+            terminalPools.delete(key);
             folderMonitors.delete(root);
             stopMonitor();
             client.dispose();
