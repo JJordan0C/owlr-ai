@@ -2,36 +2,49 @@
 
 ## Unreleased
 
-- Project Map and **Last AI Changes** now follow Undo and Redo for Gemini,
-  Claude Code and Codex. Restoring a file clears its current change and any
-  dependent highlights it alone caused. Partial reversals update verified
-  line totals for the prompt and the chat.
-- Project Map keeps its position and zoom when you open, switch or close
-  **Last AI Changes**, **Git**, **Cleanup**, **API info** or the **Inspector**.
-  **Fit to window** uses the space left by the open panels.
-- Project Map shows the last scan time and selected AI model. Open **AI scan
-  history** for completed reviews, their duration and the total token count
-  when the provider reports usage for every request.
-  The local history survives a map reset.
-- Choose **Reset Project Map…** from the Scan menu to clear saved scan
-  decisions for one repository or the entire workspace. Manual settings
-  are preserved. You can start a fresh setup when ready.
-- AI-Assisted Scan now lists Codex, Claude Code and Gemini, shows the connection
-  for each and explains disabled options. Owlr can use the native executables
-  in the Codex and Claude Code editor extensions.
-- Scan with Gemini using the Antigravity backend installed by the Google
-  extension, Antigravity CLI, Gemini CLI or a compatible editor model.
-  If only Antigravity Desktop is available, Owlr prepares each message
-  for you to send.
-- Owlr automatically removes verified scan conversations from local
-  Antigravity history when using `agy`. The scan reports any uncertainty
-  about cleanup.
-- Playback status-bar controls (typing speed, pause/resume and skip) now expose descriptive screen reader labels that update with the current speed and pause state.
-- Ignore `fetch(...)` examples inside JavaScript and TypeScript comments and
-  string literals when scanning client API calls in Project Map.
 - Raising `owlr.agentTerminals` in VS Code now starts waiting `owlr run`
   commands at once, oldest first, instead of after a running command
   finishes. Lowering it still lets running commands finish.
+
+## 0.1.31 - 2026-12-20
+
+### Added
+
+- Choose **Gemini**, **Codex** or **Claude Code** for an AI-Assisted Scan
+  in Project Map. Owlr shows how it will connect to each agent and explains
+  unavailable options. It can use the tools bundled with the Codex and
+  Claude Code editor extensions.
+- Scan with Gemini through the Google extension's Antigravity backend,
+  Antigravity CLI, Gemini CLI or a compatible editor model. If only
+  Antigravity Desktop is available, Owlr prepares each message for you to send.
+  When using `agy`, Owlr removes only the scan conversations it can verify
+  and reports any uncertainty about cleanup.
+- Project Map shows when the last scan finished and which model you used.
+  Open **AI scan history** to see completed reviews, their duration and
+  total tokens when the provider reports usage for every request.
+- Choose **Reset Project Map…** from the **Scan** menu to clear generated
+  scan decisions for one repository or the entire workspace. Owlr keeps
+  your manual settings and local scan history.
+- `owlr map diff` and **Last AI Changes** report values added to or removed
+  from an existing enum, such as `+ value OrderStatus.REFUNDED`. Reordering
+  values alone leaves the diff empty.
+
+### Fixed
+
+- Project Map and **Last AI Changes** now follow Undo and Redo for Gemini,
+  Claude Code and Codex. Restoring a file clears its change and the highlights
+  that depended on it alone. Partial reversals update verified line totals
+  for the prompt and the chat.
+- Project Map keeps its position and zoom when you open, switch or close
+  **Last AI Changes**, **Git**, **Cleanup**, **API info** or the **Inspector**.
+  **Fit to window** uses the space left by the open panels.
+- Project Map ignores `fetch(...)` examples in JavaScript and TypeScript
+  comments and string literals when identifying client API calls.
+- Screen readers announce the current typing speed, whether playback is
+  running or paused, and the action of the skip control in the status bar.
+
+Platform packages include Owlr CLI 0.1.10. If you use the universal extension,
+update your separately installed CLI to 0.1.10 to get the new Project Map features and fixes.
 
 ## 0.1.30 - 2026-12-19
 
