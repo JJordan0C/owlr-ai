@@ -79,7 +79,7 @@ test("Added-file hunks without a complete creation receipt never grant attributi
 function editorFixture(t, text) {
     const changes = [], commands = new Map(), visible = new Map(), saved = new Map([["aiBlame.enabled", true]]);
     const file = path.resolve("fixture.txt");
-    let selection, opened, editorsChanged;
+    let picker, opened, editorsChanged;
     const document = () => ({
         uri: { scheme: "file", toString: () => "file:fixture" }, version: 1,
         getText: () => text, get lineCount() { return text.split("\n").length; },
@@ -101,7 +101,17 @@ function editorFixture(t, text) {
             visibleTextEditors: [editor],
             onDidChangeVisibleTextEditors(fn) { editorsChanged = fn; return events(); },
             createTextEditorDecorationType: () => ({ ...events(), index: idx++ }),
-            showQuickPick: () => selection && selection.map(label => ({ label }))
+            createQuickPick() {
+                picker = {
+                    items: [], selectedItems: [], dispose() {}, show() {},
+                    hide() { this.hidden?.(); },
+                    onDidChangeSelection(fn) { this.changed = fn; return events(); },
+                    onDidAccept(fn) { this.accepted = fn; return events(); },
+                    onDidHide(fn) { this.hidden = fn; return events(); }
+                };
+                return picker;
+            },
+            setStatusBarMessage() {}
         },
         commands: { registerCommand(id, fn) { commands.set(id, fn); return events(); } }
     };
@@ -115,9 +125,9 @@ function editorFixture(t, text) {
     mock.mock.restore();
     const context = { subscriptions: [], workspaceState: {
         get: (k, fallback) => saved.get(k) ?? fallback,
-        async update(k, value) { saved.set(k, value); }
+        async update(k, value) { if (value === undefined) saved.delete(k); else saved.set(k, value); }
     } };
-    const record = createAttribution(context);
+    let record = createAttribution(context);
     t.after(() => context.subscriptions.forEach(d => d.dispose()));
 
     function accept(change, agent) {
@@ -144,12 +154,49 @@ function editorFixture(t, text) {
     }
     const gemini = (before, version = 1) => dispatchSnapshot(
         { version, kind: "snapshotEdit", path: file, before, text }, change => accept(change, "Gemini"));
-    const filter = agents => {
-        selection = agents;
-        return commands.get("owlr.filterAttribution")();
+    const filter = (labels, cancel = false) => {
+        const result = commands.get("owlr.filterAttribution")();
+        if (cancel) picker.hide();
+        else {
+            picker.changed(labels.map(label => picker.items.find(item => item.label === label)));
+            picker.accepted();
+        }
+        return result;
     };
-    return { file, visible, accept, reload, reopen, gemini, filter };
+    const restart = () => { context.subscriptions.splice(0).forEach(item => item.dispose()); record = createAttribution(context); };
+    return { file, visible, accept, reload, reopen, gemini, filter, saved, commands, getPicker: () => picker, restart };
 }
+
+test("AI Blame keeps subsets, cancels safely, and clears the saved filter for future agents", async t => {
+    const { file, visible, accept, filter, saved, commands, getPicker, restart } = editorFixture(t, "one\ntwo\n");
+    accept(desktopAddition(file, "one\ntwo\n"), "Codex Desktop");
+    await filter(["Codex Desktop"]);
+    assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+    assert.deepEqual(visible.get(2), [0, 1]);
+
+    await filter([], true);
+    assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+    assert.deepEqual(visible.get(2), [0, 1]);
+
+    await filter(["All agents"]);
+    assert.equal(saved.has("aiBlame.agents"), false);
+    assert.deepEqual(visible.get(2), [0, 1]);
+    await filter(["All agents", "Codex Desktop"]);
+    assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+    await filter(["All agents", "Codex Desktop"]);
+    assert.equal(saved.has("aiBlame.agents"), false);
+    restart();
+    accept(desktopAddition(file, "one\ntwo\n"), "New Provider");
+    assert.deepEqual(visible.get(9), [0, 1]);
+    const pending = filter([], true);
+    await pending;
+    assert.deepEqual(getPicker().selectedItems.map(item => item.label), ["All agents"]);
+    assert.ok(getPicker().items.some(item => item.label === "New Provider"));
+    await commands.get("owlr.toggleAttribution")();
+    await filter(["Codex Desktop"]);
+    assert.equal(saved.get("aiBlame.enabled"), false);
+    assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+});
 
 test("creation and Gemini snapshot use the editor event path; latest writer wins and filter only hides", async t => {
     const { file, visible, accept, reload, gemini, filter } = editorFixture(t, "old\nkeep\nremove\n");

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- AI Blame's agent filter now has an **All agents** reset that also shows
+  providers discovered later, including after reopening VS Code.
 - Raising `owlr.agentTerminals` in VS Code now starts waiting `owlr run`
   commands at once, oldest first, instead of after a running command
   finishes. Lowering it still lets running commands finish.

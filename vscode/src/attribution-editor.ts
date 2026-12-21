@@ -15,8 +15,8 @@ export function createAttribution(context: vscode.ExtensionContext) {
     const pending = new WeakMap<vscode.TextDocument, { previous: Entry; next: string }>();
     const hashes = new WeakMap<vscode.TextDocument, string>();
     let enabled = state.get("aiBlame.enabled", false);
-    const known = new Set<Agent>([...KNOWN, ...store.saved().flatMap(([, entry]) => entry.lines.map(([, by]) => by.agent))]);
     const savedAgents = state.get<Agent[]>("aiBlame.agents");
+    const known = new Set<Agent>([...KNOWN, ...(savedAgents ?? []), ...store.saved().flatMap(([, entry]) => entry.lines.map(([, by]) => by.agent))]);
     let agents = savedAgents && new Set(savedAgents);
     const styleIndex = (agent: Agent) => {
         const index = KNOWN.indexOf(agent);
@@ -81,14 +81,32 @@ export function createAttribution(context: vscode.ExtensionContext) {
             repaint();
             void vscode.window.setStatusBarMessage("Owlr AI Blame " + (enabled ? "enabled" : "hidden"), 2500);
         }),
-        vscode.commands.registerCommand("owlr.filterAttribution", async () => {
-            const items = Array.from(known, agent => ({ label: agent, picked: agents?.has(agent) ?? true }));
-            const selection = await vscode.window.showQuickPick(items, { canPickMany: true, title: "Owlr AI Blame: Filter Agents" });
-            if (!selection) return;
-            agents = new Set(selection.map(item => item.label));
-            await state.update("aiBlame.agents", Array.from(agents));
-            repaint();
-        }),
+        vscode.commands.registerCommand("owlr.filterAttribution", () => new Promise<void>((resolve, reject) => {
+            type Row = vscode.QuickPickItem & { agent?: Agent };
+            const all: Row = { label: "All agents", description: "Includes agents observed later" };
+            const rows: Row[] = Array.from(known, agent => ({ label: agent, agent }));
+            const picker = vscode.window.createQuickPick<Row>();
+            picker.title = "Owlr AI Blame: Filter Agents";
+            picker.canSelectMany = true;
+            picker.items = [all, ...rows];
+            let selected: readonly Row[] = agents ? rows.filter(row => agents?.has(row.agent!)) : [all];
+            picker.selectedItems = selected;
+            picker.onDidChangeSelection(items => {
+                const mixed = items.includes(all) && items.length > 1;
+                selected = !mixed ? items : selected.includes(all) ? items.filter(row => row !== all) : [all];
+                if (mixed) picker.selectedItems = selected;
+            });
+            let accepted = false;
+            picker.onDidAccept(() => {
+                accepted = true;
+                agents = selected.includes(all) ? undefined : new Set(selected.flatMap(row => row.agent ?? []));
+                void state.update("aiBlame.agents", agents ? Array.from(agents) : undefined)
+                    .then(() => { repaint(); resolve(); }, reject);
+                picker.hide();
+            });
+            picker.onDidHide(() => { picker.dispose(); if (!accepted) resolve(); });
+            picker.show();
+        })),
         vscode.workspace.onDidOpenTextDocument(observe),
         vscode.window.onDidChangeVisibleTextEditors(() => repaint()),
         vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
