@@ -195,3 +195,24 @@ test("the waiting queue stops at its limit and accepts a job again once a slot f
     assert.ok(!replies.some(([command, message]) => command === "rejected" && !message.error));
     pool.dispose();
 });
+
+test("a queued command whose reply fails leaves no unhandled rejection and frees its tab", async () => {
+    const { created, create, done } = tabs();
+    const pool = new TerminalPool(create, () => 1);
+    const { replies, reply } = recorder();
+    void pool.run("first", reply("first"));
+    // The listener went away while "second" was waiting.
+    const lost = async message => { if (!message.queued) throw new Error("write EPIPE"); };
+    created[0].run = (run => async function(command, send) {
+        if (command !== "second") return run.call(this, command, send);
+        this.ran.push(command);
+        await send({ started: true });
+    })(created[0].run);
+    void pool.run("second", lost);
+    void pool.run("third", reply("third"));
+    await done("first");
+    assert.deepEqual(created[0].ran, ["first", "second", "third"]);
+    await done("third");
+    assert.deepEqual(replies.at(-1), ["third", { exit: 0 }]);
+    pool.dispose();
+});

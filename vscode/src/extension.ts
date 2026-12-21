@@ -814,6 +814,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         updateMonitor();
         void MapPanel.current?.update();
         running.set(key, () => {
+            // Close the queues while the listener can still pass on the answers to waiting commands.
+            terminals.forEach(t => t.dispose());
             stopped = true;
             terminalPools.delete(key);
             folderMonitors.delete(root);
@@ -834,6 +836,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                     terminals.set(owner, terminal);
                 }
                 void terminal.run(command, message => new Promise<void>((resolve, reject) => {
+                    // A command can still end after the folder's stdin did. Nobody is left to read its reply.
+                    if (stopped) return resolve();
                     child.stdin.write(JSON.stringify({ terminal: request, ...message }) + "\n",
                         error => error ? reject(error) : resolve());
                 }), typeof session_id === "string" ? session_id : undefined).catch(error => log.warn(String(error)));

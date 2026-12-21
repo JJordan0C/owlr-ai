@@ -66,7 +66,8 @@ export class TerminalPool {
         while (this.waiting.length && !this.disposed) {
             const slot = this.take();
             if (!slot) return;
-            void this.start(slot, this.waiting.shift()!);
+            // Nobody awaits a queued job. It only fails if its reply cannot be written.
+            void this.start(slot, this.waiting.shift()!).catch(() => undefined);
         }
     }
 

@@ -5,6 +5,9 @@
 - Raising `owlr.agentTerminals` in VS Code now starts waiting `owlr run`
   commands at once, oldest first, instead of after a running command
   finishes. Lowering it still lets running commands finish.
+- Removing a folder from the VS Code workspace now cancels its waiting
+  `owlr run` commands. Previously, one could still be handed to a terminal
+  tab if a running command finished while the folder was closing.
 
 ## 0.1.31 - 2026-12-20
 
