@@ -93,6 +93,24 @@ impl Editor {
     pub fn connect(self, root: &Path) -> io::Result<TcpStream> {
         connect_at(&self.endpoint(root)?)
     }
+
+    /// Distinguishes a missing/unreachable listener (`Ok(false)`) from an
+    /// unreadable or malformed listener registration file (`Err`).
+    pub(crate) fn probe(self, root: &Path) -> io::Result<bool> {
+        let path = self.endpoint(root)?;
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err),
+        };
+        let endpoint: Endpoint = serde_json::from_slice(&bytes)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
+        let Ok(mut stream) = TcpStream::connect_timeout(&address, TIMEOUT) else {
+            return Ok(false);
+        };
+        Ok(handshake(&mut stream, &endpoint.key).is_ok())
+    }
 }
 
 pub fn connect(cwd: &Path) -> io::Result<TcpStream> {
