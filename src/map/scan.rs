@@ -28,6 +28,7 @@ pub struct Project {
     pub(super) python: BTreeMap<String, super::python::Unit>,
     pub(super) requests: BTreeMap<String, Vec<(super::http::Wrapper, super::model::ClientCall)>>,
     pub packages: BTreeMap<String, Package>,
+    pub(super) ts_aliases: BTreeMap<String, super::tsconfig::TsAliases>,
     /// Folders without a manifest that build and deploy their own image.
     applications: BTreeSet<String>,
 }
@@ -66,8 +67,18 @@ impl Project {
         let mut infrastructure = super::infrastructure::Inventory::default();
         let mut stores = BTreeMap::new();
         let mut dart_packages = BTreeMap::new();
+        let mut ts_aliases = BTreeMap::new();
         for file in &files {
             let (dir, name) = file.rsplit_once('/').unwrap_or(("", file));
+            if matches!(name, "tsconfig.json" | "jsconfig.json") {
+                if (name == "tsconfig.json" || !ts_aliases.contains_key(dir))
+                    && let Ok(Some(text)) = read_text(root, file)
+                    && let Some(parsed) = super::tsconfig::TsAliases::parse(dir, &text)
+                {
+                    ts_aliases.insert(dir.to_owned(), parsed);
+                }
+                continue;
+            }
             if MANIFESTS.contains(&name) {
                 let package = packages.entry(dir.to_owned()).or_insert_with(|| Package {
                     dir: dir.to_owned(), next: false,
@@ -128,7 +139,7 @@ impl Project {
         let requests = texts.iter().filter_map(|(file, text)| {
             super::http::parse(file, text).map(|calls| (file.clone(), calls))
         }).collect();
-        let mut project = Self { files, texts, packages, roles, config, dart_packages, manifests, stores, python, requests, infrastructure,
+        let mut project = Self { files, texts, packages, ts_aliases, roles, config, dart_packages, manifests, stores, python, requests, infrastructure,
             applications: BTreeSet::new() };
         project.applications = super::infrastructure::applications(&project);
         super::registrations::refresh(&mut project, &mut parser, None);
@@ -193,10 +204,10 @@ impl Project {
         self.texts.iter().filter(|(file, _)| is_code(file))
     }
 
-    /// Resolves a relative import to a project file.
+    /// Resolves a relative import or a local TypeScript path alias to a project file.
     pub fn resolve(&self, from: &str, specifier: &str) -> Option<String> {
         if !specifier.starts_with('.') {
-            return None;
+            return self.resolve_alias(from, specifier);
         }
         let mut parts: Vec<&str> = from.split('/').collect();
         parts.pop();
@@ -210,16 +221,25 @@ impl Project {
             }
         }
         let base = parts.join("/");
-        ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js"]
-            .iter()
-            .map(|suffix| format!("{base}{suffix}"))
-            .find(|candidate| self.files.contains(candidate))
-            // With ES modules, TypeScript imports `./keys.js` for `keys.ts`.
-            .or_else(|| {
-                let (stem, extension) = base.rsplit_once('.').filter(|(_, e)| matches!(*e, "js" | "jsx" | "mjs" | "cjs"))?;
-                let source = extension.replace("js", "ts");
-                [format!("{stem}.{source}"), format!("{stem}.tsx")].into_iter().find(|candidate| self.files.contains(candidate))
-            })
+        super::tsconfig::resolve_file(&base, &self.files)
+    }
+
+    fn resolve_alias(&self, from: &str, specifier: &str) -> Option<String> {
+        if self.ts_aliases.is_empty() || !is_code(from) {
+            return None;
+        }
+        let pkg_dir = self.package_of(from).map_or("", |p| p.dir.as_str());
+        let mut dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+        loop {
+            if let Some(aliases) = self.ts_aliases.get(dir) {
+                return aliases.resolve(specifier, &self.files);
+            }
+            if dir == pkg_dir || dir.is_empty() {
+                break;
+            }
+            dir = dir.rsplit_once('/').map_or("", |(d, _)| d);
+        }
+        None
     }
 }
 

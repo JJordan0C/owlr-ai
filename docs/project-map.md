@@ -960,7 +960,7 @@ without creating application modules.
 | Source | What it provides |
 | --- | --- |
 | CodeGraph, Graphify and codebase-memory-mcp | Lookups for the AI-Assisted Scan only. Scans never read them. |
-| JavaScript and TypeScript | Relative imports, database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
+| JavaScript and TypeScript | Relative imports, local `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` aliases (exact and single-wildcard per package; `extends` and out-of-root targets are not followed), database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
 | Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
 | Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
 | `schema.prisma` | Tables, columns, enums and relations. |

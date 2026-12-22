@@ -17,6 +17,7 @@ mod catalog;
 mod manifests;
 mod extractors;
 mod typescript;
+mod tsconfig;
 mod map_agent;
 mod classify;
 mod codegraph;

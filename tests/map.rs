@@ -870,3 +870,86 @@ await fetch('/live');
         .collect();
     assert_eq!(calls, [(Some(8), Some("/live"), Some("GET /live"))]);
 }
+
+#[test]
+fn resolves_local_typescript_path_aliases_per_package() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, &[
+        ("packages/web/package.json", r#"{"name":"web"}"#),
+        (
+            "packages/web/tsconfig.json",
+            r#"{
+                "compilerOptions": {
+                    "baseUrl": ".",
+                    "paths": {
+                        "@/*": ["src/*"],
+                        "@cfg": ["src/config.ts"],
+                        "@escape/*": ["../../../../outside/*"]
+                    }
+                }
+            }"#,
+        ),
+        ("packages/web/src/cart/total.ts", "export const total = () => 1;\n"),
+        ("packages/web/src/config.ts", "export const mode = 'web';\n"),
+        (
+            "packages/web/src/app/index.ts",
+            "import { total } from '@/cart/total';\nimport { mode } from '@cfg';\nimport x from '@escape/secret';\nimport r from 'react';\nexport const run = () => [total(), mode, x, r];\n",
+        ),
+        ("packages/admin/package.json", r#"{"name":"admin"}"#),
+        (
+            "packages/admin/tsconfig.json",
+            r#"{
+                "compilerOptions": {
+                    "paths": {
+                        "@/*": ["src/alt/*"]
+                    }
+                }
+            }"#,
+        ),
+        ("packages/admin/src/alt/billing/calc.ts", "export const calc = () => 2;\n"),
+        (
+            "packages/admin/src/dash/index.ts",
+            "import { calc } from '@/billing/calc';\nexport const go = () => calc();\n",
+        ),
+    ]);
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let web_deps = model["modules"]["packages/web/src/app"]
+        .as_array()
+        .unwrap();
+    assert!(
+        web_deps.iter().any(|d| d == "packages/web/src/cart"),
+        "web @/* should resolve to web cart: {web_deps:?}"
+    );
+    assert!(
+        web_deps.iter().any(|d| d == "packages/web/src"),
+        "web @cfg should resolve to web src: {web_deps:?}"
+    );
+    assert!(
+        !web_deps.iter().any(|d| d.as_str().is_some_and(|s| s.contains("admin") || s.contains("outside") || s.contains("react"))),
+        "should not leak across packages or outside root: {web_deps:?}"
+    );
+
+    let admin_deps = model["modules"]["packages/admin/src/dash"]
+        .as_array()
+        .unwrap();
+    assert!(
+        admin_deps.iter().any(|d| d == "packages/admin/src/alt"),
+        "admin @/* should resolve to admin alt: {admin_deps:?}"
+    );
+
+    // Editing tsconfig.json and re-scanning updates the resolved dependency graph.
+    write(root, &[(
+        "packages/web/tsconfig.json",
+        r#"{"compilerOptions":{"paths":{"@/*":["other/*"]}}}"#,
+    )]);
+    let refreshed: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let web_deps_after = refreshed["modules"]["packages/web/src/app"]
+        .as_array()
+        .unwrap();
+    assert!(
+        !web_deps_after.iter().any(|d| d == "packages/web/src/cart"),
+        "changed tsconfig should drop stale alias edge: {web_deps_after:?}"
+    );
+}

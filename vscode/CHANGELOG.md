@@ -4,6 +4,8 @@
 
 ### Added
 
+- Project Map now resolves local TypeScript and JavaScript path aliases from
+  `tsconfig.json` and `jsconfig.json` (`baseUrl` and `paths`).
 - Run **Owlr AI: Clear AI Blame Markers** to forget stored AI Blame gutter
   markers for the current workspace after confirming. Files, Git history,
   **Last AI Changes**, other workspaces and AI Blame display preferences stay
