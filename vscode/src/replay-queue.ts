@@ -12,7 +12,10 @@ export class ReplayQueue<T> {
     /** Live totals, read by the replay on every frame. */
     readonly waiting: Waiting = this.backlog;
 
-    constructor(private readonly warn: (error: unknown) => void) {}
+    constructor(
+        private readonly warn: (error: unknown) => void,
+        private readonly onChange?: () => void
+    ) {}
 
     prepare(task: () => Promise<void> | undefined) {
         this.preparing = this.preparing.then(task).catch(this.warn);
@@ -34,8 +37,12 @@ export class ReplayQueue<T> {
         if (duplicate) steps = 0;
         else this.backlog.files++;
         this.backlog.steps += steps;
+        if (!duplicate) this.onChange?.();
         return this.append(async () => {
-            if (!duplicate) this.backlog.files--;
+            if (!duplicate) {
+                this.backlog.files--;
+                this.onChange?.();
+            }
             this.backlog.steps -= steps;
             try {
                 // Still process a duplicate for its title, or as a fallback if

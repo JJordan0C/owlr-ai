@@ -4,6 +4,8 @@
 
 ### Added
 
+- The VS Code status bar now shows how many edits are waiting during replay,
+  even when playback is paused.
 - Run **Owlr AI: Clear AI Blame Markers** to forget stored AI Blame gutter
   markers for the current workspace after confirming. Files, Git history,
   **Last AI Changes**, other workspaces and AI Blame display preferences stay

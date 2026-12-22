@@ -48,9 +48,10 @@ test("active playback labels follow speed and pause changes while preserving con
     // Exercise the playback controls without rendering an editor cursor.
     playback.paintCursor = () => {};
     const done = playback.run({ setDecorations() {} }, {}, {}, "Codex", "Codex", () => true, () => {});
-    const [speed, pause, skip] = buttons;
+    const [speed, pause, skip, queueStatus] = buttons;
     const label = button => button.accessibilityInformation?.label ?? "";
-    assert.ok(buttons.every(button => button.visible));
+    assert.ok([speed, pause, skip].every(button => button.visible));
+    assert.equal(queueStatus.visible, false);
     assert.match(label(speed), /Owlr typing speed: 25 characters per second/);
     assert.match(label(pause), /Owlr playback is playing.*pause/);
     assert.match(label(skip), /Owlr playback.*skip to the result/);
@@ -76,4 +77,81 @@ test("active playback labels follow speed and pause changes while preserving con
     commands[skip.command]();
     assert.equal(await done, true);
     assert.ok(buttons.every(button => !button.visible));
+});
+
+test("playback queue counter reflects pending edits, ignores duplicates, updates while paused, and clears when caught up", async t => {
+    const commands = {}, buttons = [];
+    const disposable = { dispose() {} };
+    const subscribe = () => disposable;
+    const vscode = {
+        ConfigurationTarget: { Global: 1, Workspace: 2 },
+        DecorationRangeBehavior: { ClosedClosed: 0 }, StatusBarAlignment: { Right: 2 }, ThemeColor: class {}, EventEmitter: class { dispose() {} },
+        commands: { registerCommand(name, fn) { commands[name] = fn; return disposable; } },
+        workspace: {
+            registerTextDocumentContentProvider: subscribe, onDidChangeTextDocument: subscribe, onDidCloseTextDocument: subscribe,
+            onDidChangeConfiguration: subscribe,
+            getConfiguration: () => ({ get: () => "auto", inspect: () => ({}) })
+        },
+        window: {
+            createTextEditorDecorationType: subscribe, onDidChangeVisibleTextEditors: subscribe,
+            createStatusBarItem() { const button = { ...disposable, visible: false, show() { this.visible = true; }, hide() { this.visible = false; } }; buttons.push(button); return button; }
+        }
+    };
+    const load = Module._load;
+    let playback;
+    let ReplayQueue;
+    try {
+        Module._load = function(id, ...args) { return id === "vscode" ? vscode : load.call(this, id, ...args); };
+        delete require.cache[require.resolve("../out/playback")];
+        const { Playback } = require("../out/playback");
+        ({ ReplayQueue } = require("../out/replay-queue"));
+        playback = new Playback({ info() {} }, () => undefined);
+    } finally { Module._load = load; }
+
+    t.after(() => playback.dispose());
+    playback.paintCursor = () => {};
+    const queue = new ReplayQueue(assert.fail, () => playback.refreshQueue());
+    const [, pause, skip, queueStatus] = buttons;
+
+    let firstDone;
+    const firstStarted = new Promise(resolve => {
+        queue.edit({ version: 1 }, { path: "a.ts", text: "1" }, 10, async () => {
+            firstDone = playback.run({ setDecorations() {} }, {}, {}, "Codex", "Codex", () => true, () => {}, queue.waiting);
+            resolve();
+            await firstDone;
+            return "a";
+        });
+    });
+
+    await firstStarted;
+    // Only current edit running -> counter hidden.
+    assert.equal(queueStatus.visible, false);
+
+    // Queue one edit -> singular text.
+    const docB = { version: 2 };
+    const reportB = { source: "Codex", group: "thread/turn", id: "b", effect: "update" };
+    const second = queue.edit(docB, reportB, 10, async () => "b");
+    assert.equal(queueStatus.visible, true);
+    assert.match(queueStatus.text, /1 edit waiting/);
+    assert.equal(queueStatus.tooltip, "1 edit is waiting behind the current replay");
+
+    // Duplicate report for the same edit does not increment count.
+    const dup = queue.edit(docB, { ...reportB, source: "Codex Desktop", id: "b-dup" }, 10, async () => "b");
+    assert.match(queueStatus.text, /1 edit waiting/);
+
+    // Pause playback and queue another distinct edit -> plural text updates while paused.
+    commands[pause.command]();
+    const third = queue.edit({ version: 3 }, { path: "c.ts", text: "3" }, 10, async () => "c");
+    assert.equal(queueStatus.visible, true);
+    assert.match(queueStatus.text, /2 edits waiting/);
+    assert.equal(queueStatus.tooltip, "2 edits are waiting behind the current replay");
+
+    // Ordinary non-edit append tasks do not affect count.
+    const cleanup = queue.append(async () => {});
+    assert.match(queueStatus.text, /2 edits waiting/);
+
+    // Skip current replay -> drains remaining edits and hides counter when caught up.
+    commands[skip.command]();
+    await Promise.all([firstDone, second, dup, third, cleanup]);
+    assert.equal(queueStatus.visible, false);
 });
