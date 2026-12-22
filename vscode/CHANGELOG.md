@@ -4,6 +4,8 @@
 
 ### Added
 
+- Project Map now recognizes Drizzle ORM PostgreSQL `pgTable(...)` schemas,
+  columns, primary keys and foreign-key relations in the Data view.
 - Run **Owlr AI: Clear AI Blame Markers** to forget stored AI Blame gutter
   markers for the current workspace after confirming. Files, Git history,
   **Last AI Changes**, other workspaces and AI Blame display preferences stay

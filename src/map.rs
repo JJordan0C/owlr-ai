@@ -24,6 +24,7 @@ mod config;
 mod cql;
 mod data_links;
 mod diff;
+mod drizzle;
 mod evidence;
 mod exports;
 mod frameworks;
@@ -238,6 +239,7 @@ fn database(project: &Project, model: &mut Model) {
     let store = |file: &str| stores::dialect(&evidence, file, None);
     let context = orm::Context { scripts: &scripts, store: &store };
     typeorm::scan(&context, model);
+    drizzle::scan(&context, model);
     mongoose::scan(&context, model);
     sqlalchemy::scan(project, model, &store);
     cql::scan(project, model);
