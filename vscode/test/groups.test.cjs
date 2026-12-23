@@ -326,3 +326,129 @@ test("tabs collected while a filter is active can be shown at once", async t => 
     assert.deepEqual(messages, [['The agent filter hides "Checkout review".', "Show All Agents"]]);
     assert.equal(ids().length, 7);
 });
+
+function copyPaths(t, history, folders) {
+    const Module = require("node:module");
+    const path = require("node:path");
+    const { fileURLToPath } = require("node:url");
+    const { isInside } = require("../out/workspace");
+    const commands = {}, clipboard = [], saved = [];
+    let updateFolders;
+    const folder = fsPath => ({ name: path.basename(fsPath), uri: { scheme: "file", fsPath } });
+    const owner = file => vscode.workspace.workspaceFolders.filter(f => isInside(f.uri.fsPath, file))
+        .sort((a, b) => b.uri.fsPath.length - a.uri.fsPath.length)[0];
+    const vscode = {
+        EventEmitter: class { fire() {} },
+        Uri: { parse: uri => ({ scheme: new URL(uri).protocol.slice(0, -1), fsPath: uri.startsWith("file:") ? fileURLToPath(uri) : "" }) },
+        TreeItem: class { constructor(label) { this.label = label; } },
+        ThemeIcon: class {}, TreeItemCollapsibleState: { Collapsed: 1 },
+        workspace: {
+            workspaceFolders: folders.map(folder), onDidChangeWorkspaceFolders(fn) { updateFolders = fn; },
+            getWorkspaceFolder: uri => owner(uri.fsPath),
+            asRelativePath(file) {
+                const opened = owner(file);
+                if (!opened) return file;
+                const relative = path.relative(opened.uri.fsPath, file).split(path.sep).join("/");
+                return this.workspaceFolders.length > 1 ? opened.name + "/" + relative : relative;
+            }
+        },
+        window: { createTreeView: () => ({ onDidChangeVisibility() {} }), onDidChangeWindowState() {} },
+        commands: { registerCommand: (id, fn) => { commands[id] = fn; }, async executeCommand() {} },
+        env: { clipboard: { async writeText(text) { clipboard.push(text); } } }
+    };
+    const load = Module._load;
+    const mock = t.mock.method(Module, "_load", function(id, ...args) {
+        return id === "vscode" ? vscode : load.call(this, id, ...args);
+    });
+    delete require.cache[require.resolve("../out/groups")];
+    const { Groups } = require("../out/groups");
+    mock.mock.restore();
+    const undone = new Set();
+    const tree = new Groups({ get: (key, fallback) => key === "modificationGroups.v1" ? history : fallback, update(...args) { saved.push(args); } },
+        () => 1, (id, agent, file) => undone.has(file));
+    return {
+        tree, clipboard, saved, undone, copy: group => commands["owlr.copyGroupPaths"](group),
+        openFolders(...paths) { vscode.workspace.workspaceFolders = paths.map(folder); updateFolders(); }
+    };
+}
+
+test("Copy Relative Paths lists the visible files of a group without changing it", async t => {
+    const path = require("node:path");
+    const { pathToFileURL } = require("node:url");
+    const web = path.resolve("web"), api = path.resolve("api"), closed = path.resolve("web-old");
+    const entry = (...names) => ({ uri: pathToFileURL(path.join(...names)).href, line: 7 });
+    const change = { before: "b", after: "a", summary: "+1 route", lines: ["+ route /secret"] };
+    const group = {
+        id: "both", title: "Fix the secret checkout prompt", agent: "Codex", structures: { [web]: change, [api]: change },
+        files: [entry(api, "src", "index.ts"), entry(web, "src", "index.ts"), entry(closed, "src", "index.ts"),
+            entry(web, "docs", "order details.md"), entry(api, "src", "index.ts"), { uri: "untitled:Untitled-1", line: 0 }]
+    };
+    const before = structuredClone(group);
+    const { tree, clipboard, saved, undone, copy, openFolders } = copyPaths(t, [group], [web, api]);
+    assert.deepEqual(tree.getChildren(group).slice(0, 2).map(node => node.kind), ["structure", "structure"]);
+
+    await copy(group);
+    assert.deepEqual(clipboard, ["api/src/index.ts\nweb/src/index.ts\nweb/docs/order details.md"]);
+    undone.add(path.join(web, "src", "index.ts"));
+    await copy(group);
+    assert.equal(clipboard.at(-1), "api/src/index.ts\nweb/docs/order details.md");
+    undone.clear();
+
+    openFolders(web);
+    await copy(group);
+    assert.equal(clipboard.at(-1), "src/index.ts\ndocs/order details.md");
+    await copy();
+    await copy({ ...group });
+    assert.equal(clipboard.length, 3, "only a listed group is copied");
+
+    undone.add(path.join(web, "src", "index.ts")).add(path.join(web, "docs", "order details.md"));
+    await copy(group);
+    undone.clear();
+    openFolders();
+    await copy(group);
+    assert.equal(clipboard.length, 3, "the clipboard is left alone without visible files");
+    assert.deepEqual(group, before);
+    assert.deepEqual(saved, []);
+});
+
+test("Copy Relative Paths stays relative when a folder was opened through a link", async t => {
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const { pathToFileURL } = require("node:url");
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(require("node:os").tmpdir(), "owlr-groups-")));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const repo = path.join(dir, "repo"), real = path.join(repo, "pkg"), link = path.join(dir, "link"), other = path.join(dir, "other");
+    fs.mkdirSync(real, { recursive: true });
+    fs.mkdirSync(other);
+    fs.symlinkSync(real, link, process.platform === "win32" ? "junction" : "dir");
+    const entry = root => ({ uri: pathToFileURL(path.join(root, "src", "index.ts")).href, line: 0 });
+    const group = { id: "linked", title: "Linked", files: [entry(real), entry(link), entry(other)] };
+    const { tree, clipboard, copy, openFolders } = copyPaths(t, [group], [link, other]);
+    const resolved = async () => {
+        const deadline = Date.now() + 5000;
+        while (!tree.roots.includes(real)) {
+            assert.ok(Date.now() < deadline, "the link was not resolved");
+            await new Promise(setImmediate);
+        }
+    };
+
+    await resolved();
+    await copy(group);
+    assert.deepEqual(clipboard, ["link/src/index.ts\nother/src/index.ts"]);
+    openFolders(repo, link);
+    await resolved();
+    await copy(group);
+    assert.equal(clipboard.at(-1), "repo/pkg/src/index.ts\nlink/src/index.ts", "an open folder keeps its own name");
+    openFolders(real);
+    await copy(group);
+    assert.equal(clipboard.at(-1), "src/index.ts");
+});
+
+test("Copy Relative Paths is offered on groups only", () => {
+    const { commands, menus } = require("../package.json").contributes;
+    const command = "owlr.copyGroupPaths";
+    assert.equal(commands.find(c => c.command === command).title, "Copy Relative Paths");
+    assert.deepEqual(menus["view/item/context"].filter(i => i.command === command),
+        [{ command, when: "view == owlr.groups && viewItem == owlrGroup" }]);
+    assert.equal(menus.commandPalette.find(i => i.command === command).when, "false");
+});
