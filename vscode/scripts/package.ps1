@@ -16,6 +16,7 @@ $root = Split-Path -Parent $extension
 $bin = Join-Path $extension 'bin'
 $dist = Join-Path $extension 'dist'
 $version = (Get-Content (Join-Path $extension 'package.json') -Raw | ConvertFrom-Json).version
+# Run through npx.cmd: npx.ps1 from npm 10.9.3 mangles arguments after the call operator.
 $vsce = @('--yes', '@vscode/vsce@4.1.1', 'package', '--no-dependencies', '--allow-star-activation',
     '--baseImagesUrl', "https://raw.githubusercontent.com/$Repo/main/",
     '--baseContentUrl', "https://github.com/$Repo/blob/main/")
@@ -31,11 +32,11 @@ try {
     New-Item -ItemType Directory $bin | Out-Null
     Copy-Item $installer (Join-Path $bin 'owlr-setup.exe')
     Copy-Item (Join-Path $root 'target/x86_64-pc-windows-msvc/release/owlr.exe') (Join-Path $bin 'owlr.exe')
-    & npx @vsce --target win32-x64 --out (Join-Path $dist "owlr-$version-win32-x64.vsix")
+    & npx.cmd @vsce --target win32-x64 --out (Join-Path $dist "owlr-$version-win32-x64.vsix")
     if ($LASTEXITCODE) { throw 'win32-x64 package failed.' }
 
     Remove-Item $bin -Recurse -Force
-    & npx @vsce --out (Join-Path $dist "owlr-$version.vsix")
+    & npx.cmd @vsce --out (Join-Path $dist "owlr-$version.vsix")
     if ($LASTEXITCODE) { throw 'universal package failed.' }
 }
 finally {
