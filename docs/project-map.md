@@ -794,6 +794,7 @@ take the colour of the database.
 | --- | --- |
 | Prisma | Models, types, enums and relations. The datasource provider decides between tables and collections. Models split across several files are one schema. |
 | TypeORM | Entities, embedded classes, relations with their join columns and tables, indexes and enums. |
+| Drizzle | PostgreSQL `pgTable` declarations from `drizzle-orm/pg-core` (including aliases), literal table/column names, primary keys, nullability, unique columns and direct `.references()` foreign keys. Dynamic declarations and other SQL dialects are skipped. |
 | Mongoose | `new Schema` and NestJS `@Schema` classes, nested schemas, `ref` and indexes. |
 | SQLAlchemy | Declarative classes and `Table`, with Flask-SQLAlchemy and SQLModel. `secondary` tables are join tables. |
 | Beanie | Documents, embedded Pydantic models, links, indexes and access sites. |
@@ -803,7 +804,7 @@ take the colour of the database.
 
 The dialect of a SQL or mapper schema comes from the closest evidence, such as a
 driver, a client or a container image. When it stays ambiguous, the database is
-called **SQL schema**. Owlr does not read Django, Sequelize or Drizzle models.
+called **SQL schema**. Owlr does not read Django or Sequelize models, or non-PostgreSQL Drizzle dialects.
 
 Redis and Valkey have no schema, so their board shows the keys the code builds.
 In `session:{userId}`, the braces name what varies and `*` stands for a value
@@ -960,7 +961,7 @@ without creating application modules.
 | Source | What it provides |
 | --- | --- |
 | CodeGraph, Graphify and codebase-memory-mcp | Lookups for the AI-Assisted Scan only. Scans never read them. |
-| JavaScript and TypeScript | Relative imports, local `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` aliases (exact and single-wildcard per package; `extends` and out-of-root targets are not followed), database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
+| JavaScript and TypeScript | Relative imports, local `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` aliases (exact and single-wildcard per package; `extends` and out-of-root targets are not followed), database clients, TypeORM entities, Drizzle PostgreSQL tables, Mongoose schemas, and Redis or Valkey key patterns. |
 | Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
 | Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
 | `schema.prisma` | Tables, columns, enums and relations. |

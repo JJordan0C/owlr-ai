@@ -223,3 +223,58 @@ pub(super) fn report(mode: Mode) -> io::Result<()> {
     }
     Ok(())
 }
+
+/// Read-only inspection of Antigravity Desktop MCP server and file hooks for `owlr status --json`.
+pub(super) fn inspect_json(had_error: &mut bool) -> (Value, Value) {
+    let Ok(dir) = env::home_dir()
+        .ok_or_else(|| io::Error::other("missing home directory"))
+        .map(|h| h.join(".gemini/config"))
+    else {
+        *had_error = true;
+        let err = json!({ "state": "error", "configured": Value::Null, "status": "unavailable" });
+        return (err.clone(), err);
+    };
+
+    let check = |name: &str, merge: Merge, had_error: &mut bool| -> Value {
+        let path = dir.join(name);
+        let state = config::read(&path).and_then(|mut data| {
+            let needed = merge(&mut data)?;
+            let disabled = if name == "hooks.json" {
+                fill_hooks(&mut data, true)? > 0
+            } else {
+                data["mcpServers"]
+                    .as_object()
+                    .is_some_and(|m| m.values().any(|v| is_server(v) && v["disabled"] == true))
+            };
+            let exists = path.try_exists()?;
+            Ok((needed, disabled, exists))
+        });
+        match state {
+            Ok((needed, disabled, exists)) => {
+                let status = if disabled {
+                    "disabled"
+                } else if needed && !exists {
+                    "not_configured"
+                } else if needed {
+                    "setup_needed"
+                } else {
+                    "configured"
+                };
+                json!({
+                    "state": "ok",
+                    "configured": !needed && !disabled,
+                    "status": status,
+                })
+            }
+            Err(_) => {
+                *had_error = true;
+                json!({ "state": "error", "configured": Value::Null, "status": "error" })
+            }
+        }
+    };
+
+    (
+        check("mcp_config.json", merge_server, had_error),
+        check("hooks.json", merge_hooks, had_error),
+    )
+}

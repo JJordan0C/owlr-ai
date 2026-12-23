@@ -872,6 +872,90 @@ await fetch('/live');
 }
 
 #[test]
+fn reads_drizzle_pg_tables_aliases_foreign_keys_and_precedence() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, &[
+        ("package.json", r#"{"dependencies":{"drizzle-orm":"^0.38.0"}}"#),
+        (
+            "src/schema.ts",
+            r#"
+import { pgTable, pgTable as definePgTable, serial, text, integer, timestamp } from 'drizzle-orm/pg-core';
+
+function getColumnName() { return 'dynamic_name'; }
+
+export const users = pgTable('users', {
+    id: serial('id').primaryKey(),
+    email: text('email').notNull().unique(),
+    bio: text('bio'),
+    displayName: text(getColumnName()),
+    createdAt: timestamp({ withTimezone: true }).notNull(),
+});
+
+export const posts = definePgTable('posts', {
+    id: serial('id').primaryKey(),
+    authorId: integer('author_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+});
+
+// Dynamic table name should be skipped without inventing fields.
+const dynamicName = 'audit_logs';
+export const dynamicTable = pgTable(dynamicName, {
+    id: serial('id').primaryKey(),
+});
+"#,
+        ),
+        (
+            "src/other.ts",
+            r#"
+function pgTable(name: string, cols: Record<string, unknown>) { return { name, cols }; }
+export const fake = pgTable('not_a_real_table', { id: 1 });
+"#,
+        ),
+        (
+            "migrations/0001_init.sql",
+            r#"
+CREATE TABLE users (
+    id SERIAL PRIMARY KEY,
+    email TEXT NOT NULL
+);
+"#,
+        ),
+    ]);
+
+    let model: Value = serde_json::from_slice(&map(root, &["."])).unwrap();
+    let tables = model["tables"].as_object().unwrap();
+    assert!(tables.contains_key("users"), "expected users table: {tables:?}");
+    assert!(tables.contains_key("posts"), "expected posts table: {tables:?}");
+    assert!(!tables.contains_key("not_a_real_table"), "unrelated pgTable should be skipped");
+    assert!(!tables.contains_key("audit_logs"), "dynamic pgTable should be skipped");
+    assert_eq!(tables.len(), 2, "SQL migration should not create duplicate users table");
+
+    let users = &tables["users"];
+    assert_eq!(users["source"], "drizzle");
+    assert_eq!(users["store"], "PostgreSQL");
+    assert_eq!(users["primary"], serde_json::json!(["id"]));
+    let user_cols = users["columns"].as_array().unwrap();
+    let col = |name: &str| user_cols.iter().find(|c| c["name"] == name).unwrap();
+    assert!(!col("id")["optional"].as_bool().unwrap_or(false));
+    assert!(!col("email")["optional"].as_bool().unwrap_or(false));
+    assert_eq!(col("bio")["optional"], true);
+    assert!(!col("createdAt")["optional"].as_bool().unwrap_or(false));
+    assert!(
+        !user_cols.iter().any(|c| c["name"] == "displayName" || c["name"] == "dynamic_name"),
+        "dynamic column expression should be skipped without inventing a column name: {user_cols:?}"
+    );
+
+    let relations = model["relations"].as_array().unwrap();
+    assert!(
+        relations
+            .iter()
+            .any(|r| r["from"] == "posts.author_id" && r["to"] == "users.id" && r["onDelete"] == "Cascade"),
+        "expected posts.author_id -> users.id cascade relation, got: {relations:?}"
+    );
+}
+
+#[test]
 fn resolves_local_typescript_path_aliases_per_package() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
