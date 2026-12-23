@@ -2,20 +2,27 @@
 
 ## Unreleased
 
+## 0.1.33 - 2026-12-23
+
 ### Added
 
-- Project Map now resolves local TypeScript and JavaScript path aliases from
-  `tsconfig.json` and `jsconfig.json` (`baseUrl` and `paths`).
-- Project Map now recognizes Drizzle ORM PostgreSQL `pgTable(...)` schemas,
-  columns, primary keys and foreign-key relations in the Data view.
-- The VS Code status bar now shows how many edits are waiting during replay,
-  even when playback is paused.
-- Run `owlr status --json` to get a read-only, machine-readable JSON status
-  report for watch flags, editor listeners and agent integrations.
-- Run **Owlr AI: Clear AI Blame Markers** to forget stored AI Blame gutter
-  markers for the current workspace after confirming. Files, Git history,
-  **Last AI Changes**, other workspaces and AI Blame display preferences stay
-  intact.
+- Run **Owlr AI: Clear AI Blame Markers** to remove saved gutter markers
+  for the current workspace after confirmation. Your files, Git history,
+  **Last AI Changes**, other workspaces and AI Blame preferences stay intact.
+- The VS Code status bar shows how many edits are waiting behind the
+  current replay, even when playback is paused.
+- Run `owlr status --json` to check watch settings, editor connections and
+  agent setup from a script. The report distinguishes failed checks from
+  disconnected editors and omits private paths and credentials.
+- Project Map shows PostgreSQL tables declared with Drizzle ORM's
+  `pgTable` in the Data view, including columns, primary keys and direct
+  foreign keys.
+- Project Map follows local TypeScript and JavaScript imports that use
+  exact or single-wildcard path aliases in `tsconfig.json` or `jsconfig.json`.
+
+Platform packages include Owlr CLI 0.1.11. If you use the universal extension,
+update your separately installed CLI to 0.1.11 for `owlr status --json` and the
+new Project Map features.
 
 ## 0.1.32 - 2026-12-22
 
