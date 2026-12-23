@@ -181,11 +181,7 @@ impl Replay {
 
     /// One entry of a `CREATE TABLE` body: a column or a table constraint.
     fn definition(&mut self, table_name: &str, t: &[Token], table: &mut Table) {
-        let Some(first) = t.first() else { return };
-        if ["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "INDEX", "KEY", "EXCLUDE"]
-            .iter()
-            .any(|k| first.is(k))
-        {
+        if is_constraint(t) {
             self.foreign_key(table_name, t);
             constraint(table, t);
             return;
@@ -200,7 +196,7 @@ impl Replay {
     fn alter(&mut self, file: &str, table: &str, t: &[Token]) {
         let mut cursor = Cursor { t, i: 0 };
         if cursor.eat("ADD") {
-            if cursor.peek_any(&["CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "EXCLUDE"]) {
+            if is_constraint(&t[cursor.i..]) {
                 self.foreign_key(table, &t[cursor.i..]);
                 if let Some(entry) = self.tables.get_mut(table) {
                     constraint(entry, &t[cursor.i..]);
@@ -326,6 +322,30 @@ impl Replay {
         self.relations.push(Relation { from, to, on_delete });
         self.relations.sort();
     }
+}
+
+/// Whether an entry declares a constraint or a MySQL index instead of a column.
+fn is_constraint(t: &[Token]) -> bool {
+    let mut cursor = Cursor { t, i: 0 };
+    if cursor.peek_any(&["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "EXCLUDE"]) {
+        return true;
+    }
+    if !cursor.eat("KEY") && !cursor.eat("INDEX") {
+        return false;
+    }
+    // `KEY [name] [USING type] (columns)` is an index, `key TEXT` a column.
+    if !cursor.peek_any(&["USING"]) {
+        cursor.name();
+    }
+    if cursor.eat("USING") {
+        cursor.name();
+    }
+    // The group of a type such as `VARCHAR(255)` or `ENUM('a')` starts with a value.
+    cursor.group().first().is_some_and(|t| match t.kind {
+        Kind::Word => !t.text.chars().all(|c| c.is_ascii_digit()),
+        Kind::Text => false,
+        Kind::Quoted | Kind::Punct => true,
+    })
 }
 
 fn column(t: &[Token]) -> Option<Column> {
@@ -573,6 +593,40 @@ CREATE UNIQUE INDEX folded ON users (lower(email));"#,
         assert_eq!(replay.tables["user_tags"].primary, ["user_id", "tag_id"]);
         assert_eq!(replay.tables["people"].unique, [["email"]]);
         assert_eq!(replay.relations[0].to, "people.id");
+    }
+
+    #[test]
+    fn columns_named_key_are_not_mysql_indexes() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001.sql",
+            r#"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE flags (key VARCHAR(255) NOT NULL UNIQUE, index INTEGER);
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    email VARCHAR(255),
+    name VARCHAR(255),
+    2fa_code CHAR(6),
+    KEY (email),
+    KEY by_code (2fa_code),
+    KEY `by_name` (`name`(10)),
+    INDEX by_both USING BTREE (email, name),
+    INDEX folded ((lower(email)))
+);
+ALTER TABLE users ADD INDEX by_email (email), ADD KEY USING HASH (name), ADD key ENUM('a', 'b');"#,
+        );
+        assert_eq!(
+            columns(&replay, "settings"),
+            [("key".into(), "TEXT".into(), false), ("value".into(), "TEXT".into(), false)]
+        );
+        assert_eq!(replay.tables["settings"].primary, ["key"]);
+        assert_eq!(
+            columns(&replay, "flags"),
+            [("key".into(), "VARCHAR(255)".into(), false), ("index".into(), "INTEGER".into(), true)]
+        );
+        assert_eq!(replay.tables["flags"].unique, [["key"]]);
+        let users: Vec<_> = replay.tables["users"].columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(users, ["id", "email", "name", "2fa_code", "key"]);
     }
 
     #[test]
