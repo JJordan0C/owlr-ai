@@ -27,16 +27,22 @@ Push-Location $extension
 $originalBuild = $env:OWLR_BUILD
 try {
     if (-not $originalBuild) { $env:OWLR_BUILD = 'test' }
+    $win32Vsix = Join-Path $dist "owlr-$version-win32-x64.vsix"
+    $universalVsix = Join-Path $dist "owlr-$version.vsix"
+
     $installer = & (Join-Path $root 'installer/build-windows.ps1') -ForVsix | Select-Object -Last 1
     New-Item -ItemType Directory $bin | Out-Null
     Copy-Item $installer (Join-Path $bin 'owlr-setup.exe')
     Copy-Item (Join-Path $root 'target/x86_64-pc-windows-msvc/release/owlr.exe') (Join-Path $bin 'owlr.exe')
-    & npx @vsce --target win32-x64 --out (Join-Path $dist "owlr-$version-win32-x64.vsix")
+    & npx @vsce --target win32-x64 --out $win32Vsix
     if ($LASTEXITCODE) { throw 'win32-x64 package failed.' }
 
     Remove-Item $bin -Recurse -Force
-    & npx @vsce --out (Join-Path $dist "owlr-$version.vsix")
+    & npx @vsce --out $universalVsix
     if ($LASTEXITCODE) { throw 'universal package failed.' }
+
+    & node (Join-Path $PSScriptRoot 'verify-vsix.cjs') --win32 $win32Vsix --universal $universalVsix --extension $extension
+    if ($LASTEXITCODE) { throw 'VSIX archive verification failed.' }
 }
 finally {
     $env:OWLR_BUILD = $originalBuild
