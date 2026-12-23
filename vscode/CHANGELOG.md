@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
+  to copy the paths of its visible files, one per line. Paths start with the
+  folder name when several folders are open.
+
 ## 0.1.33 - 2026-12-23
 
 ### Added
