@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- Run `owlr status --json` to get a read-only, machine-readable JSON status
+  report for watch flags, editor listeners and agent integrations.
+- Run **Owlr AI: Clear AI Blame Markers** to forget stored AI Blame gutter
+  markers for the current workspace after confirming. Files, Git history,
+  **Last AI Changes**, other workspaces and AI Blame display preferences stay
+  intact.
+
 ## 0.1.32 - 2026-12-22
 
 ### Added

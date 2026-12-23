@@ -30,7 +30,7 @@ show which CLI it found.
 | Command | Purpose |
 | --- | --- |
 | `owlr watch terminal\|vscode on\|off` | Set either watch for the current user. |
-| `owlr status` | Show watch settings, the workspace connection and agent setup. |
+| `owlr status [--json]` | Show watch settings, the workspace connection and agent setup (human-readable or sanitized JSON). |
 | `owlr agents --json` | List detected agent applications without changing their setup. |
 | `owlr hooks --agent claude-code\|gemini\|antigravity --json` | Check user-level Owlr hooks and the available action. After review, append `--enable REVISION` with the returned revision to apply that action. |
 | `owlr listen` | Serve the current folder until stdin closes (run by the extension). |
@@ -47,3 +47,47 @@ show which CLI it found.
 | `owlr map [ROOT] --assist --agent codex\|claude-code --model MODEL [--effort LEVEL] --plan-id ID [--incremental]` | Authorize the requests of the reviewed plan and save validated Project Map hints. With `--incremental`, review only what the saved hints do not cover. |
 | `owlr map [ROOT] --check-config` | Validate Project Map hints against the folder's inventory. |
 | `owlr map diff OLD.json NEW.json [--format text\|json]` | Compare two structure snapshots. |
+
+## Machine-readable status
+
+`owlr status --json` prints a single read-only JSON object to stdout with no absolute paths, credentials, listener addresses, hook command text, or prompt data. Each check reports `"state": "ok"` or `"state": "error"` so unavailable checks stay distinct from negative results. It exits `0` when all checks complete and `1` when any check reports an error.
+
+```json
+{
+  "version": 1,
+  "watch": {
+    "terminal": { "state": "ok", "enabled": true },
+    "vscode": { "state": "ok", "enabled": true }
+  },
+  "editors": {
+    "vscode": { "state": "ok", "connected": false },
+    "antigravity": { "state": "ok", "connected": false }
+  },
+  "agents": {
+    "claude-code": {
+      "installed": false,
+      "hooks": { "state": "ok", "configured": false, "status": "not_configured" },
+      "livePlugin": { "state": "ok", "configured": false, "status": "missing" },
+      "skill": { "state": "ok", "configured": false, "status": "not_configured" }
+    },
+    "codex": {
+      "installed": false,
+      "hooks": { "state": "ok", "configured": false, "status": "not_configured" },
+      "skill": { "state": "ok", "configured": false, "status": "not_configured" }
+    },
+    "gemini": {
+      "installed": false,
+      "settings": { "state": "ok", "exists": false },
+      "hooks": { "state": "ok", "configured": false, "active": 0, "total": 3, "status": "not_configured" }
+    },
+    "antigravity": {
+      "installed": false,
+      "mcpServer": { "state": "ok", "configured": false, "status": "not_configured" },
+      "hooks": { "state": "ok", "configured": false, "status": "not_configured" }
+    }
+  },
+  "ide": {
+    "antigravity": { "installed": false }
+  }
+}
+```

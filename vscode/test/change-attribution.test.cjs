@@ -77,9 +77,9 @@ test("Added-file hunks without a complete creation receipt never grant attributi
 });
 
 function editorFixture(t, text) {
-    const changes = [], commands = new Map(), visible = new Map(), saved = new Map([["aiBlame.enabled", true]]);
+    const changes = [], commands = new Map(), visible = new Map(), visibleSplit = new Map(), saved = new Map([["aiBlame.enabled", true]]);
     const file = path.resolve("fixture.txt");
-    let picker, opened, editorsChanged;
+    let picker, opened, editorsChanged, warningChoice, lastWarning;
     const document = () => ({
         uri: { scheme: "file", toString: () => "file:fixture" }, version: 1,
         getText: () => text, get lineCount() { return text.split("\n").length; },
@@ -87,6 +87,7 @@ function editorFixture(t, text) {
     });
     let doc = document();
     const editor = { document: doc, setDecorations: (s, decorations) => visible.set(s.index, decorations.map(d => d.range.line)) };
+    const splitEditor = { document: doc, setDecorations: (s, decorations) => visibleSplit.set(s.index, decorations.map(d => d.range.line)) };
     let idx = 0;
     const events = () => ({ dispose() {} });
     const api = {
@@ -98,9 +99,13 @@ function editorFixture(t, text) {
             onDidChangeTextDocument(fn) { changes.push(fn); return events(); }
         },
         window: {
-            visibleTextEditors: [editor],
+            visibleTextEditors: [editor, splitEditor],
             onDidChangeVisibleTextEditors(fn) { editorsChanged = fn; return events(); },
             createTextEditorDecorationType: () => ({ ...events(), index: idx++ }),
+            showWarningMessage: async (message, options, ...items) => {
+                lastWarning = { message, options, items };
+                return warningChoice ? items[0] : undefined;
+            },
             createQuickPick() {
                 picker = {
                     items: [], selectedItems: [], dispose() {}, show() {},
@@ -147,7 +152,7 @@ function editorFixture(t, text) {
     function reopen(after) {
         doc.isClosed = true;
         text = after;
-        editor.document = doc = document();
+        editor.document = splitEditor.document = doc = document();
         api.workspace.textDocuments = [doc];
         opened(doc);
         editorsChanged();
@@ -163,8 +168,13 @@ function editorFixture(t, text) {
         }
         return result;
     };
+    const clear = async (confirm = true) => {
+        warningChoice = confirm;
+        await commands.get("owlr.clearAttribution")();
+        return lastWarning;
+    };
     const restart = () => { context.subscriptions.splice(0).forEach(item => item.dispose()); record = createAttribution(context); };
-    return { file, visible, accept, reload, reopen, gemini, filter, saved, commands, getPicker: () => picker, restart };
+    return { file, visible, visibleSplit, accept, reload, reopen, gemini, filter, clear, saved, commands, getPicker: () => picker, restart };
 }
 
 test("AI Blame keeps subsets, cancels safely, and clears the saved filter for future agents", async t => {
@@ -262,4 +272,51 @@ test("a full snapshot can verify new lines without reviving stale markers from a
     assert.equal(await gemini("manual\ntwo\n"), true);
     assert.deepEqual(visible.get(1), []);
     assert.deepEqual(visible.get(3), [1]);
+});
+
+test("clearAttribution confirms workspace scope, repaints all splits, drops pending reloads and scheduled saves, and preserves preferences", async t => {
+    const { file, visible, visibleSplit, accept, reload, gemini, filter, clear, saved, restart } = editorFixture(t, "one\ntwo\nthree\n");
+    accept(desktopAddition(file, "one\ntwo\nthree\n"), "Codex Desktop");
+    await filter(["Codex Desktop"]);
+    assert.deepEqual(visible.get(2), [0, 1, 2]);
+    assert.deepEqual(visibleSplit.get(2), [0, 1, 2]);
+
+    // Cancelling must preserve in-memory markers, both splits and preferences.
+    const cancelledPrompt = await clear(false);
+    assert.equal(cancelledPrompt.options.modal, true);
+    assert.match(cancelledPrompt.options.detail, /current workspace/i);
+    assert.deepEqual(visible.get(2), [0, 1, 2]);
+    assert.deepEqual(visibleSplit.get(2), [0, 1, 2]);
+
+    // Trigger a clean reload (schedules 40ms dirty-check timer and stashes a pending predecessor)
+    // while the 300ms save timer is also pending, then confirm clear immediately.
+    const beforeReload = reload("one\nTWO\nthree\n");
+    await clear(true);
+    assert.deepEqual(visible.get(2), []);
+    assert.deepEqual(visibleSplit.get(2), []);
+    assert.deepEqual(saved.get("aiBlame.v1"), []);
+    assert.equal(saved.get("aiBlame.enabled"), true);
+    assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+
+    // Wait past both the 40ms reload timer and the 300ms debounced save timer.
+    await new Promise(resolve => setTimeout(resolve, 380));
+    assert.deepEqual(saved.get("aiBlame.v1"), []);
+    assert.deepEqual(visible.get(2), []);
+    assert.deepEqual(visibleSplit.get(2), []);
+
+    // A late verified snapshot matching the pre-clear reload must NOT resurrect cleared Codex Desktop markers.
+    assert.equal(await gemini(beforeReload), true);
+    assert.deepEqual(visible.get(2), []);
+    assert.deepEqual(visibleSplit.get(2), []);
+    // Gemini is still filtered out because display preferences stayed intact.
+    assert.deepEqual(visible.get(3), []);
+
+    // After switching back to All agents and restarting, only the fresh post-clear Gemini edit survives.
+    await filter(["All agents"]);
+    assert.deepEqual(visible.get(3), [1]);
+    assert.deepEqual(visibleSplit.get(3), [1]);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    restart();
+    assert.deepEqual(visible.get(7), []); // Codex Desktop (index 2 + 5) stayed cleared
+    assert.deepEqual(visible.get(8), [1]); // Gemini (index 3 + 5) survived
 });

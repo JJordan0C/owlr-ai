@@ -12,8 +12,9 @@ export function createAttribution(context: vscode.ExtensionContext) {
     const store = new AttributionStore(state.get(STORE));
     // Hold a single hidden predecessor for an open document. Never restore it
     // merely because the file content happens to change again.
-    const pending = new WeakMap<vscode.TextDocument, { previous: Entry; next: string }>();
+    let pending = new WeakMap<vscode.TextDocument, { previous: Entry; next: string }>();
     const hashes = new WeakMap<vscode.TextDocument, string>();
+    let generation = 0;
     let enabled = state.get("aiBlame.enabled", false);
     const savedAgents = state.get<Agent[]>("aiBlame.agents");
     const known = new Set<Agent>([...KNOWN, ...(savedAgents ?? []), ...store.saved().flatMap(([, entry]) => entry.lines.map(([, by]) => by.agent))]);
@@ -107,6 +108,24 @@ export function createAttribution(context: vscode.ExtensionContext) {
             picker.onDidHide(() => { picker.dispose(); if (!accepted) resolve(); });
             picker.show();
         })),
+        vscode.commands.registerCommand("owlr.clearAttribution", async () => {
+            const clear = "Clear Markers";
+            const choice = await vscode.window.showWarningMessage(
+                "Clear stored AI Blame markers for this workspace?",
+                {
+                    modal: true,
+                    detail: "Removes saved AI Blame gutter markers for the current workspace only. Files, Git history, Last AI Changes, other workspaces, and AI Blame display preferences stay intact."
+                },
+                clear
+            );
+            if (choice !== clear || disposed) return;
+            generation++;
+            pending = new WeakMap();
+            store.clearAll();
+            repaint();
+            await saveNow();
+            void vscode.window.setStatusBarMessage("Owlr AI Blame markers cleared for this workspace", 2500);
+        }),
         vscode.workspace.onDidOpenTextDocument(observe),
         vscode.window.onDidChangeVisibleTextEditors(() => repaint()),
         vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
@@ -117,9 +136,10 @@ export function createAttribution(context: vscode.ExtensionContext) {
             const oldHash = hashes.get(document);
             const hash = digest(document.getText());
             const version = document.version;
+            const gen = generation;
             hashes.set(document, hash);
             const update = (dirty: boolean) => {
-                if (disposed || hashes.get(document) !== hash || document.version !== version || document.isClosed) return;
+                if (disposed || gen !== generation || hashes.get(document) !== hash || document.version !== version || document.isClosed) return;
                 if (oldHash && dirty) {
                     store.change(uri, oldHash, hash, contentChanges, document.lineCount);
                 } else if (!store.lines(uri, hash)) {
@@ -142,6 +162,7 @@ export function createAttribution(context: vscode.ExtensionContext) {
                     pending.set(document, { previous, next: hash });
                 }
                 setTimeout(() => {
+                    if (gen !== generation) return;
                     if (document.isDirty) pending.delete(document);
                     update(document.isDirty);
                 }, 40);
