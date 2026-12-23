@@ -98,3 +98,30 @@ commands, compound commands and output over 1 MiB also pass through in full.
 If filtering fails or yields no shorter result, the CLI returns the captured
 output. Pass `--raw` for an immediate, unfiltered stream, including when
 another program consumes the output.
+
+## Report a terminal problem
+
+You can describe a terminal problem without sharing command output. Use a
+harmless command that only returns an exit code, so nothing private appears in
+the report.
+
+1. Find out which path ran the command. A command in a VS Code tab shows the
+   agent's tab, for example **Codex PowerShell 2**. A standalone Windows tab
+   belongs to a named Windows Terminal window, and `--shell` or `--standalone`
+   selects it. With terminal watch off, `owlr run` runs the command in a fresh
+   local shell and shows no tab. `owlr status` shows the watch settings.
+2. Run a command that exits with a known code. On macOS and Linux use
+   `owlr run --agent codex "sh -c 'exit 7'"`. On Windows use
+   `owlr run --agent codex 'cmd.exe /d /c exit 7'`, or in a standalone tab
+   `owlr run --shell cmd 'echo ready & exit /b 7'`. The caller should
+   receive 7.
+3. Note the shell and its version, for example from
+   `owlr run --agent codex --shell pwsh '$PSVersionTable.PSVersion'`. Also
+   note whether you passed `--raw`, the terminal and VS Code watch state, any
+   wait message with its queue position on stderr, and the exit status the
+   caller received.
+
+Open a report with the [bug report form](../.github/ISSUE_TEMPLATE/bug_report.yml)
+and add these notes to its environment and steps fields. Leave out command
+history, full `owlr status` output, private paths, prompts, code and listener
+keys. A short, redacted error message is enough.
