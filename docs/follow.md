@@ -105,7 +105,9 @@ want to see only Codex's lines:
    and markers appear next to the lines both agents wrote.
 2. Hover over a marker to see the agent, the title of its change group and the date
    and time of the edit, for example *Codex · Add retry to fetchUser* followed by
-   the time in your system's format.
+   the time in your system's format. To read this from the keyboard, place the
+   cursor on the line and run **Owlr AI: Show AI Blame for Current Line**. Press
+   Escape to return to the editor.
 3. Run **Owlr AI: Filter AI Blame Agents**, untick **Claude Code** and keep
    **Codex** ticked. Only Codex's markers remain.
 4. To see every agent again, run **Owlr AI: Filter AI Blame Agents** and tick

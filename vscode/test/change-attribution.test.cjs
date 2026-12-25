@@ -79,14 +79,14 @@ test("Added-file hunks without a complete creation receipt never grant attributi
 function editorFixture(t, text) {
     const changes = [], commands = new Map(), visible = new Map(), visibleSplit = new Map(), saved = new Map([["aiBlame.enabled", true]]);
     const file = path.resolve("fixture.txt");
-    let picker, opened, editorsChanged, warningChoice, lastWarning;
+    let picker, opened, editorsChanged, warningChoice, lastWarning, shown;
     const document = () => ({
         uri: { scheme: "file", toString: () => "file:fixture" }, version: 1,
         getText: () => text, get lineCount() { return text.split("\n").length; },
         lineAt: line => ({ range: { line } })
     });
     let doc = document();
-    const editor = { document: doc, setDecorations: (s, decorations) => visible.set(s.index, decorations.map(d => d.range.line)) };
+    const editor = { document: doc, selection: { active: { line: 0 } }, setDecorations: (s, decorations) => visible.set(s.index, decorations.map(d => d.range.line)) };
     const splitEditor = { document: doc, setDecorations: (s, decorations) => visibleSplit.set(s.index, decorations.map(d => d.range.line)) };
     let idx = 0;
     const events = () => ({ dispose() {} });
@@ -99,7 +99,8 @@ function editorFixture(t, text) {
             onDidChangeTextDocument(fn) { changes.push(fn); return events(); }
         },
         window: {
-            visibleTextEditors: [editor, splitEditor],
+            visibleTextEditors: [editor, splitEditor], activeTextEditor: editor,
+            async showQuickPick(items, options) { shown = { items, options }; },
             onDidChangeVisibleTextEditors(fn) { editorsChanged = fn; return events(); },
             createTextEditorDecorationType: () => ({ ...events(), index: idx++ }),
             showWarningMessage: async (message, options, ...items) => {
@@ -149,6 +150,21 @@ function editorFixture(t, text) {
             text: after }] }));
         return prior;
     }
+    function type(line, value) {
+        const lines = text.split("\n"), start = { line, character: 0 };
+        const change = { rangeOffset: lines.slice(0, line).join("\n").length + (line ? 1 : 0), rangeLength: lines[line].length,
+            range: { start, end: { line, character: lines[line].length } }, text: value };
+        lines[line] = value;
+        text = lines.join("\n");
+        doc.version++;
+        doc.isDirty = true;
+        changes.forEach(h => h({ document: doc, contentChanges: [change] }));
+    }
+    async function ask(line = 0) {
+        editor.selection = { active: { line } };
+        await commands.get("owlr.showLineAttribution")();
+        return shown.items.map(item => item.label);
+    }
     function reopen(after) {
         doc.isClosed = true;
         text = after;
@@ -174,7 +190,7 @@ function editorFixture(t, text) {
         return lastWarning;
     };
     const restart = () => { context.subscriptions.splice(0).forEach(item => item.dispose()); record = createAttribution(context); };
-    return { file, visible, visibleSplit, accept, reload, reopen, gemini, filter, clear, saved, commands, getPicker: () => picker, restart };
+    return { api, ask, type, getShown: () => shown, file, visible, visibleSplit, accept, reload, reopen, gemini, filter, clear, saved, commands, getPicker: () => picker, restart };
 }
 
 test("AI Blame keeps subsets, cancels safely, and clears the saved filter for future agents", async t => {
@@ -206,6 +222,53 @@ test("AI Blame keeps subsets, cancels safely, and clears the saved filter for fu
     await filter(["Codex Desktop"]);
     assert.equal(saved.get("aiBlame.enabled"), false);
     assert.deepEqual(saved.get("aiBlame.agents"), ["Codex Desktop"]);
+});
+
+test("the current line reports agent, group and time, including on a blank line", async t => {
+    const { file, accept, ask, getShown } = editorFixture(t, "one\n\n");
+    accept(desktopAddition(file, "one\n\n"), "Codex Desktop");
+    const expected = ["Agent: Codex Desktop", "Group: Fixture", "Time: " + new Date(1).toLocaleString()];
+    assert.deepEqual(await ask(0), expected);
+    assert.deepEqual(await ask(1), expected);
+    assert.equal(getShown().options.title, "Owlr AI Blame: Line 2");
+    assert.deepEqual(await ask(2), ["No AI Blame marker on this line"]);
+});
+
+test("the current line explains hidden, filtered and manually rewritten markers", async t => {
+    const { file, accept, ask, type, filter, commands, visible } = editorFixture(t, "one\ntwo\n");
+    accept(desktopAddition(file, "one\ntwo\n"), "Codex Desktop");
+    await filter(["Gemini"]);
+    assert.deepEqual(await ask(0), ["Marker hidden by the agent filter"]);
+    assert.deepEqual(await ask(2), ["No AI Blame marker on this line"]);
+    await filter(["All agents"]);
+    type(0, "mine");
+    assert.deepEqual(visible.get(2), [1]);
+    assert.deepEqual(await ask(0), ["No AI Blame marker on this line"]);
+    assert.equal((await ask(1))[0], "Agent: Codex Desktop");
+    await commands.get("owlr.toggleAttribution")();
+    assert.deepEqual(await ask(1), ["AI Blame markers are hidden"]);
+});
+
+test("the current line reports stale markers until an edit or clear drops them", async t => {
+    const { file, accept, ask, type, reopen, clear } = editorFixture(t, "one\ntwo\n");
+    accept(desktopAddition(file, "one\ntwo\n"), "Codex Desktop");
+    reopen("external\ntwo\n");
+    assert.deepEqual(await ask(1), ["AI Blame markers are out of date"]);
+    type(0, "mine");
+    assert.deepEqual(await ask(1), ["No AI Blame marker on this line"]);
+    accept(desktopAddition(file, "mine\ntwo\n"), "Codex Desktop");
+    reopen("external\ntwo\n");
+    await clear();
+    assert.deepEqual(await ask(1), ["No AI Blame marker on this line"]);
+});
+
+test("the current line respects the workspace boundary and a missing editor", async t => {
+    const { api, file, accept, ask } = editorFixture(t, "one\n");
+    accept(desktopAddition(file, "one\n"), "Codex Desktop");
+    api.workspace.getWorkspaceFolder = () => undefined;
+    assert.deepEqual(await ask(0), ["AI Blame is not available here"]);
+    api.window.activeTextEditor = undefined;
+    assert.deepEqual(await ask(0), ["No active editor"]);
 });
 
 test("creation and Gemini snapshot use the editor event path; latest writer wins and filter only hides", async t => {

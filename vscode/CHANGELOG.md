@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- Run **Owlr AI: Show AI Blame for Current Line** to read the agent, edit
+  group and time for the line under the cursor without using the mouse. If
+  there is nothing to show, it says whether markers are hidden, filtered,
+  out of date or missing.
+
 ## 0.1.33 - 2026-12-23
 
 ### Added
