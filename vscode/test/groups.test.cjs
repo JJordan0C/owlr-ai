@@ -1,6 +1,8 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
+const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 const { groupCommit } = require("../out/group-git");
 
 test("a group gets the commit that changed every file to its recorded contents", async () => {
@@ -77,7 +79,7 @@ test("Last AI Changes scopes stored groups, mixed edits and the last badge to op
         { id: "both", title: "Both", agent: "Codex", files: [local, other] }
     ];
     let updateFolders;
-    const commands = {}, picker = { onDidAccept() {}, onDidHide() {}, show() {} };
+    const commands = {}, picker = { onDidAccept() {}, onDidChangeValue() {}, onDidHide() {}, show() {} };
     const vscode = {
         EventEmitter: class { fire() {} },
         Uri: { parse: uri => ({ scheme: "file", fsPath: fileURLToPath(uri) }) },
@@ -191,6 +193,13 @@ function agentFilter(t, groups) {
                     show() {}, dispose() {}, hide() { this.hidden(); },
                     onDidAccept(fn) { this.accept = fn; }, onDidHide(fn) { this.hidden = fn; },
                     onDidChangeSelection(fn) { this.changed = fn; },
+                    onDidChangeValue(fn) { this.typed = fn; },
+                    type(value) { this.value = value; this.typed(value); },
+                    // Like VS Code, match the label unless the row is always shown.
+                    results() {
+                        const query = this.value.trim().toLowerCase();
+                        return this.items.filter(row => row.alwaysShow || row.label.toLowerCase().includes(query));
+                    },
                     // Like VS Code, report every ticked row after each click.
                     tick(...labels) {
                         this.selectedItems = this.items.filter(row => labels.includes(row.label) !== this.selectedItems.includes(row));
@@ -219,8 +228,8 @@ function agentFilter(t, groups) {
         get: (key, fallback) => state.has(key) ? structuredClone(state.get(key)) : fallback,
         async update(key, value) { if (value === undefined) state.delete(key); else state.set(key, structuredClone(value)); }
     };
-    const open = () => {
-        const tree = new Groups(memento, () => 1);
+    const open = hidden => {
+        const tree = new Groups(memento, () => 1, hidden);
         return { tree, ids: () => tree.getChildren().map(group => group.id) };
     };
     const run = id => { commands[id](); return pickers.at(-1); };
@@ -273,6 +282,84 @@ test("the agent filter applies to the tree and the picker, survives a reload and
     assert.equal(view.description, "");
     assert.equal(context["owlr.groupsFiltered"], false);
     assert.deepEqual([...state.keys()], ["modificationGroups.v1"]);
+});
+
+test("Browse Change Groups finds files of collapsed groups by name or path", async t => {
+    const { root, vscode, entry, open, run, choose } = agentFilter(t, [
+        { id: "cart", title: "Cart", agent: "Codex", files: ["web/checkout.ts", "cart.ts", "undone/checkout.ts"] },
+        { id: "totals", title: "Totals", agent: "Claude Code", files: ["api/Checkout.ts"] },
+        { id: "pay", title: "Fix checkout totals", agent: "Codex", files: ["web/checkout.ts"] },
+        { id: "docs", title: "Docs", agent: "Codex", files: ["readme.md"] }
+    ].map(group => ({ ...group, files: group.files.map(name => ({ uri: pathToFileURL(path.resolve("app", name)).href, line: 0 })) })));
+    vscode.workspace.asRelativePath = uri => path.relative(root, uri.fsPath).replaceAll("\\", "/");
+    const { tree } = open((_id, _agent, file) => file.includes("undone"));
+    const picker = run("owlr.browseGroups");
+    const rows = () => picker.results().map(row => row.label.trim() + (row.label.includes("$(file)") ? " < " + row.description : ""));
+    const pick = label => { picker.selectedItems = [picker.results().find(row => row.label.includes(label))]; picker.accept(); };
+    const collapsed = ["(last) Cart", "Totals", "Fix checkout totals", "Docs"].map(label => "$(chevron-right) " + label);
+    picker.type("");
+    assert.deepEqual(rows(), collapsed);
+
+    // The same basename in two folders, the same file in two groups, and an undone file.
+    picker.type("CHECKOUT.ts ");
+    assert.deepEqual(rows(), [
+        "$(chevron-right) (last) Cart", "$(file) web/checkout.ts < (last) Cart",
+        "$(chevron-right) Totals", "$(file) api/Checkout.ts < Totals",
+        "$(chevron-right) Fix checkout totals", "$(file) web/checkout.ts < Fix checkout totals"
+    ]);
+    for (const query of ["api/check", "api\\check"]) {
+        picker.type(query);
+        assert.deepEqual(rows(), ["$(chevron-right) Totals", "$(file) api/Checkout.ts < Totals"], query);
+    }
+    // Windows shows a file reached through a linked folder with its full path.
+    const { asRelativePath } = vscode.workspace;
+    vscode.workspace.asRelativePath = uri => "D:\\real\\" + asRelativePath(uri).replaceAll("/", "\\");
+    for (const query of ["real/api", "api/check", "api\\check"]) {
+        picker.type(query);
+        assert.deepEqual(rows(), ["$(chevron-right) Totals", "$(file) D:\\real\\api\\Checkout.ts < Totals"], query);
+    }
+    vscode.workspace.asRelativePath = asRelativePath;
+    picker.type("docs");
+    assert.deepEqual(rows(), ["$(chevron-right) Docs"], "titles still match");
+    for (const query of ["missing.ts", "undone"]) {
+        picker.type(query);
+        assert.deepEqual(rows(), [], query);
+    }
+    picker.type("   ");
+    assert.deepEqual(rows(), collapsed);
+
+    // Choosing a group clears the search, and that late event keeps the chosen row active.
+    picker.type("cart.ts");
+    pick("Cart");
+    assert.equal(picker.value, "");
+    const active = picker.activeItems;
+    assert.deepEqual(active.map(row => row.label), ["$(chevron-down) (last) Cart"]);
+    const expanded = rows(), items = picker.items;
+    assert.equal(expanded.length, 6);
+    picker.typed("");
+    assert.equal(picker.items, items);
+    picker.type("readme");
+    assert.deepEqual(rows(), ["$(chevron-right) Docs", "$(file) readme.md < Docs"]);
+    // A change recorded during a search keeps the results of that search.
+    tree.record("new", "Later", "Codex", entry("guide/readme.md"));
+    assert.deepEqual(rows(), ["$(chevron-right) (last) Later", "$(file) guide/readme.md < (last) Later",
+        "$(chevron-right) Docs", "$(file) readme.md < Docs"]);
+    picker.type("");
+    assert.deepEqual(rows(), ["$(chevron-right) (last) Later", ...expanded.map(row => row.replace("(last) ", ""))]);
+
+    choose("Claude Code");
+    picker.type("checkout");
+    assert.deepEqual(rows(), ["$(chevron-right) Totals", "$(file) api/Checkout.ts < Totals"]);
+    const shown = [];
+    let hidden = 0;
+    vscode.Range = class {};
+    vscode.workspace.openTextDocument = async uri => ({ uri, lineCount: 1, lineAt: () => ({ range: { start: 0 } }) });
+    vscode.window.showTextDocument = async doc => { shown.push(doc.uri.fsPath); };
+    picker.hide = () => { hidden++; };
+    pick("api/Checkout.ts");
+    await new Promise(setImmediate);
+    assert.deepEqual(shown, [path.join(root, "api", "Checkout.ts")]);
+    assert.equal(hidden, 1);
 });
 
 test("All agents and a choice of agents exclude each other in the filter", t => {
