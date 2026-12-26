@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- **Browse Change Groups** finds files by name or workspace path while their
+  groups are collapsed. Each file found shows the group that changed it.
+
 ## 0.1.33 - 2026-12-23
 
 ### Added
