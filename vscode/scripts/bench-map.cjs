@@ -166,18 +166,52 @@ async function benchmarkCli(exe) {
         console.log(JSON.stringify({ stage: "CLI", files: 10000, modules: 500, bytes: snapshot.length, medianMs }));
         assert.ok(await session.snapshot());
         assert.ok(snapshot.equals(fs.readFileSync(output)));
-        const file = path.join(root, "m0", "f0.dart");
-        const elapsed = [];
-        for (let i = 0; i < 5; i++) {
-            fs.writeFileSync(file, "class Example" + i + " {}");
+
+        // Only time the session request. Each fresh process sees the same tree as the session.
+        async function refresh(changed, elapsed, files) {
             const start = performance.now();
-            assert.ok(await session.snapshot([file]));
+            const ok = await session.snapshot(changed);
             elapsed.push(performance.now() - start);
-            assert.equal(JSON.parse(fs.readFileSync(output))?.symbols["m0/f0.dart"][0].name, "Example" + i);
+            assert.ok(ok);
+            const saved = fs.readFileSync(output);
+            assert.ok(saved.equals(run()),
+                `Session refresh of ${changed.length} path(s) differed from a fresh scan on sample ${elapsed.length}`);
+            const current = JSON.parse(saved);
+            assert.equal(Object.keys(current.files).length, files);
+            return current;
         }
-        assert.ok(run().equals(fs.readFileSync(output)), "a warm snapshot must equal a fresh scan");
-        console.log(JSON.stringify({ stage: "CLI session", files: 10000, changed: 1,
-            medianMs: +elapsed.sort((a, b) => a - b)[2].toFixed(3) }));
+
+        function report(kind, files, changed, elapsed) {
+            console.log(JSON.stringify({ stage: "CLI session", case: kind, files, changed,
+                medianMs: +elapsed.sort((a, b) => a - b)[2].toFixed(3) }));
+        }
+
+        for (const count of [1, 12]) {
+            const keys = Array.from({ length: count }, (_, j) => `m${j}/f0.dart`);
+            const paths = keys.map(key => path.join(root, key));
+            const elapsed = [];
+            for (let i = 0; i < 5; i++) {
+                const names = keys.map((_, j) => `Example${i}_${j}`);
+                paths.forEach((file, j) => fs.writeFileSync(file, "class " + names[j] + " {}"));
+                const current = await refresh(paths, elapsed, 10000);
+                keys.forEach((key, j) => assert.equal(current.symbols[key][0].name, names[j]));
+            }
+            report(count === 1 ? "single-edit" : "batch-edit", 10000, count, elapsed);
+        }
+
+        // Pair additions with removals so every sample starts with the same file count.
+        const file = path.join(root, "m0", "new.dart");
+        const additions = [], removals = [];
+        for (let i = 0; i < 5; i++) {
+            fs.writeFileSync(file, "class Added" + i + " {}");
+            const added = await refresh([file], additions, 10001);
+            assert.equal(added.symbols["m0/new.dart"][0].name, "Added" + i);
+            fs.unlinkSync(file);
+            const removed = await refresh([file], removals, 10000);
+            assert.ok(!Object.hasOwn(removed.files, "m0/new.dart"));
+        }
+        report("add-file", 10001, 1, additions);
+        report("remove-file", 10000, 1, removals);
     } finally {
         session.dispose();
         fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 });

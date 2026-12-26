@@ -896,7 +896,17 @@ For synthetic checks, run `cargo test --locked --test architecture --test map`
 from the repository root and `npm test` from `vscode/`. After the extension
 build, `node scripts/bench-map.cjs` measures layout, search and evidence
 indexing in Node. Pass a built CLI path as its first argument to also
-measure an isolated on-disk fixture. These timings exclude SVG painting.
+measure an isolated 10,000-file project. For example, after a debug build,
+run `node scripts/bench-map.cjs ../target/debug/owlr` from `vscode/` (append
+`.exe` on Windows). These timings exclude SVG painting.
+
+The `CLI` row measures a fresh scan, including process startup. Each
+`CLI session` row reports the median of five refreshes. The `case` field
+distinguishes edits to one or twelve existing Dart files (`single-edit`,
+`batch-edit`) from discovering a new file (`add-file`) and its removal
+(`remove-file`). `files` is the resulting file count and `changed` is the
+number of paths sent in one request. Fixture writes and the byte-for-byte
+comparison of each result with a fresh scan are outside the timed refresh.
 
 ## Test from a development checkout
 
