@@ -9,6 +9,12 @@
   there is nothing to show, it says whether markers are hidden, filtered,
   out of date or missing.
 
+### Fixed
+
+- Project Map keeps SQL columns named `key` or `index`, such as
+  `key TEXT PRIMARY KEY`, and no longer lists an index added with
+  `ALTER TABLE … ADD INDEX` or `ADD KEY` as a column.
+
 ## 0.1.33 - 2026-12-23
 
 ### Added
