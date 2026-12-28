@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- In the project map's **Git** view, choose **Branch** to see changes
+  committed on HEAD since it diverged from a local branch you select.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added

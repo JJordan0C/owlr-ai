@@ -1553,6 +1553,47 @@ test("the webview restores the viewport on Back and shows only current search re
     assert.deepEqual(posted.at(-1).at, {});
 });
 
+test("Git compares an explicit base branch and forgets it when switching folders", () => {
+    const { elements, posted, window } = loadMapWebview();
+    const state = (root, revision) => window.emitMessage({ type: "state", revision, root, roots: [], group: "", view: "architecture", views: [], groups: [],
+        searchable: true, scene: { width: 300, height: 120, nodes: [], groups: [], edges: [] } });
+    const tools = elements.get("map-tools"), control = id => tools.findAll(n => n.dataset.control === id)[0];
+    const options = [{ id: "local", label: "Local" }, { id: "branch", label: "Branch · Merge base to HEAD" }];
+    const label = "release/long-running-integration-branch-for-the-next-major-version";
+    const base = { id: "branch:" + label, label };
+    const reply = report => window.emitMessage({ ...posted.at(-1), report: { selected: posted.at(-1).selected, options, total: 0, rows: [], ...report } });
+    state("a", 1);
+    footer(elements).git.click();
+    reply({ selected: "local" });
+    assert.equal(control("select"), undefined);
+    control("mode-branch").click();
+    assert.equal(posted.at(-1).selected, "branch");
+    reply({ branches: [base], summary: "Choose a base branch" });
+    const select = control("select");
+    assert.equal(select.getAttribute("aria-label"), "Base branch");
+    assert.deepEqual(select.children.map(o => [o.value, o.selected]), [["branch", true], [base.id, false]]);
+    select.value = base.id;
+    select.dispatch("change");
+    assert.deepEqual([posted.at(-1).selected, posted.at(-1).refresh], [base.id, undefined]);
+    reply({ branches: [base], git: { branch: "main", commit: "12345678" }, summary: label + " · 0 files" });
+    assert.equal(control("mode-branch").getAttribute("aria-pressed"), "true");
+    assert.equal(control("select").children[1].selected, true);
+    assert.equal(control("select").title, label);
+    assert.ok(tools.findAll(n => n.textContent === "No committed changes").length);
+    control("refresh").click();
+    assert.deepEqual([posted.at(-1).selected, posted.at(-1).refresh], [base.id, true]);
+    reply({ branches: [{ id: "branch:main", label: "main" }], summary: "Base branch unavailable" });
+    assert.ok(tools.findAll(n => n.textContent === "Base branch unavailable" && n.getAttribute("role") === "status").length);
+    assert.equal(control("select").children[0].selected, true);
+    assert.ok(!control("select").title);
+    control("select").value = "branch:main";
+    control("select").dispatch("change");
+    assert.equal(posted.at(-1).selected, "branch:main");
+    state("b", 2);
+    footer(elements).git.click();
+    assert.deepEqual([posted.at(-1).root, posted.at(-1).selected], ["b", ""]);
+});
+
 test("the panels group files, say a shared reason once and open them from the map or the editor", async () => {
     const { elements, posted, window } = loadMapWebview();
     window.emitMessage({ type: "state", revision: 3, root: "a", roots: [], group: "", view: "architecture", views: [], groups: [],
