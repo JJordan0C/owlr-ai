@@ -89,6 +89,7 @@
     },
     "commands": [
       { "command": "owlr.toggleAttribution", "category": "Owlr AI", "title": "Toggle AI Blame", "enablement": "owlr.active" },
+      { "command": "owlr.showLineAttribution", "category": "Owlr AI", "title": "Show AI Blame for Current Line", "enablement": "owlr.active" },
       { "command": "owlr.filterAttribution", "category": "Owlr AI", "title": "Filter AI Blame Agents", "enablement": "owlr.active" },
       { "command": "owlr.clearAttribution", "category": "Owlr AI", "title": "Clear AI Blame Markers", "enablement": "owlr.active" },
       { "command": "owlr.showControls", "category": "Owlr AI", "title": "Show Controls", "enablement": "isWorkspaceTrusted" },
