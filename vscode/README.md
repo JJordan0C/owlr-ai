@@ -180,6 +180,9 @@ Owlr observed while following agents. Hover over a marked line to see the
 agent, edit group and time. **Owlr AI: Filter AI Blame Agents** changes which
 markers you see without changing who you follow or how edits replay.
 
+To read the same details from the keyboard, place the cursor on a line and run
+**Owlr AI: Show AI Blame for Current Line**.
+
 Owlr saves markers locally in the workspace state. It hides markers when it
 cannot verify the file contents and leaves manual edits unmarked.
 
