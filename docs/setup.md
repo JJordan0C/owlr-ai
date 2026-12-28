@@ -56,6 +56,21 @@ If you previously used the local `owlr-local.owlr` build, keep only
 `JJordan0C.owlr` enabled and run **Developer: Reload Window**. With a native package,
 run **Owlr AI: Install CLI Globally** to update the CLI if `owlr status` omits the watch settings.
 
+### Why do the CLI versions differ?
+
+Run **Owlr AI: Show Controls** and open [Settings → Versions & updates](follow.md#controls-and-follow-modes).
+In a new integrated terminal, run `owlr --version` to see which version your shell finds.
+
+- **CLI in use** shows the extension's choice. It checks the installed CLI,
+  then the bundled copy, then `PATH`. See the [CLI lookup order](development.md#tests).
+- **Bundled CLI** appears when the extension ships a different copy. Project
+  Map uses that copy. The universal VSIX has no bundled CLI. Use **Check CLI**
+  to verify your separate installation.
+- Suppose your terminal reports `1.2.4` after an update, but **Live listener**
+  shows the running process is still on `1.2.3`. **CLI in use** now reads
+  **Selected CLI**. If it shows `1.2.4`, run **Developer: Reload Window** to
+  restart the listener with that version. You don't need to reinstall hooks.
+
 ## Install the CLI on Windows
 
 Run `OWLR-Setup-<version>-windows-x64.exe` once for your Windows account.
