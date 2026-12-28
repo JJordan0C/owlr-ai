@@ -29,6 +29,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     readonly onDidChangeHistory = this.history.event;
     private readonly groups: Group[];
     private roots: string[] = [];
+    private readonly openedFolders = new Map<string, string>();
     private visible: Group[] = [];
     /** Agents whose groups the tree and the picker list. Empty lists every group. */
     private agents: Agent[];
@@ -55,6 +56,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 const title = await vscode.window.showInputBox({ title: "Group name", value: group.title });
                 if (title?.trim()) { group.title = title.trim(); group.custom = true; await this.save(); }
             }),
+            vscode.commands.registerCommand("owlr.copyGroupPaths", (group?: Group) => this.copyPaths(group)),
             vscode.commands.registerCommand("owlr.collectTabs", () => this.collect()),
             vscode.commands.registerCommand("owlr.refreshGroups", () => this.refresh()),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.updateFolders()),
@@ -74,6 +76,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         void Promise.all(roots.map(root => realpath(root).catch(() => root))).then(paths => {
             if (this.roots !== roots || paths.every((p, i) => p === roots[i])) return;
             this.roots = [...roots, ...paths];
+            paths.forEach((p, i) => this.openedFolders.set(p, roots[i]));
             this.updateVisible();
         });
     }
@@ -239,6 +242,19 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     private visibleFiles(group: Group) {
         return group.files.filter(file => this.inProject(file)
             && !(group.agent && this.hidden?.(group.id, group.agent, vscode.Uri.parse(file.uri).fsPath)));
+    }
+    private openedPath(entry: Entry) {
+        const uri = vscode.Uri.parse(entry.uri), file = uri.fsPath;
+        const opened = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+        if (opened) return path.join(opened, path.relative(opened, file));
+        const root = this.roots.find(root => isInside(root, file))!;
+        return path.join(this.openedFolders.get(root) ?? root, path.relative(root, file));
+    }
+    private async copyPaths(group?: Group) {
+        if (!group || !this.groups.includes(group)) return;
+        const files = new Set(this.visibleFiles(group).map(file => this.openedPath(file)));
+        if (!files.size) return;
+        await vscode.env.clipboard.writeText([...files].map(file => vscode.workspace.asRelativePath(file)).join("\n"));
     }
     getChildren(node?: Node): Node[] {
         if (!node) return this.listed();

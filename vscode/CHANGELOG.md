@@ -8,6 +8,9 @@
   group and time for the line under the cursor without using the mouse. If
   there is nothing to show, it says whether markers are hidden, filtered,
   out of date or missing.
+- Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
+  to copy the paths of its visible files, one per line. Paths start with the
+  folder name when several folders are open.
 
 ### Fixed
 
