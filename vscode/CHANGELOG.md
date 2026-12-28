@@ -11,6 +11,8 @@
 - Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
   to copy the paths of its visible files, one per line. Paths start with the
   folder name when several folders are open.
+- **Browse Change Groups** finds files by name or workspace path while their
+  groups are collapsed. Each file found shows the group that changed it.
 
 ### Fixed
 
