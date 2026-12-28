@@ -2,23 +2,27 @@
 
 ## Unreleased
 
+## 0.1.34 - 2026-12-28
+
 ### Added
 
-- Run **Owlr AI: Show AI Blame for Current Line** to read the agent, edit
-  group and time for the line under the cursor without using the mouse. If
-  there is nothing to show, it says whether markers are hidden, filtered,
-  out of date or missing.
+- Run **Owlr AI: Show AI Blame for Current Line** to read the agent, change
+  group and edit time for the line under the cursor. The command also explains
+  when markers are hidden, filtered, out of date or missing.
 - Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
-  to copy the paths of its visible files, one per line. Paths start with the
-  folder name when several folders are open.
-- **Browse Change Groups** finds files by name or workspace path while their
-  groups are collapsed. Each file found shows the group that changed it.
+  to copy one path per visible file. Paths include the folder name when
+  several workspace folders are open.
+- In **Browse Change Groups**, search by file name or workspace path to find
+  files in collapsed groups. Each result shows which group changed the file.
 
 ### Fixed
 
 - Project Map keeps SQL columns named `key` or `index`, such as
-  `key TEXT PRIMARY KEY`, and no longer lists an index added with
-  `ALTER TABLE … ADD INDEX` or `ADD KEY` as a column.
+  `key TEXT PRIMARY KEY`. It no longer lists indexes added with
+  `ALTER TABLE … ADD INDEX` or `ADD KEY` as columns.
+
+Platform packages include Owlr CLI 0.1.12. If you use the universal VSIX,
+update your separately installed CLI to 0.1.12 for the Project Map fix.
 
 ## 0.1.33 - 2026-12-23
 
