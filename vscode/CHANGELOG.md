@@ -4,9 +4,19 @@
 
 ### Added
 
+- Run **Owlr AI: Show AI Blame for Current Line** to read the agent, edit
+  group and time for the line under the cursor without using the mouse. If
+  there is nothing to show, it says whether markers are hidden, filtered,
+  out of date or missing.
 - Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
   to copy the paths of its visible files, one per line. Paths start with the
   folder name when several folders are open.
+
+### Fixed
+
+- Project Map keeps SQL columns named `key` or `index`, such as
+  `key TEXT PRIMARY KEY`, and no longer lists an index added with
+  `ALTER TABLE … ADD INDEX` or `ADD KEY` as a column.
 
 ## 0.1.33 - 2026-12-23
 
