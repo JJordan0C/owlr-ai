@@ -279,3 +279,21 @@ fn claude_code_reads_join_the_prompt_being_answered() {
         assert_eq!(event.get("turn_id").and_then(Value::as_str), turn);
     }
 }
+
+#[test]
+fn read_goes_on_after_a_line_that_is_not_utf8() {
+    let home = tempfile::tempdir().unwrap();
+    fs::write(home.path().join("latin1.txt"), b"ok\r\ncaf\xe9\nend\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_owlr"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .current_dir(home.path())
+        .args(["read", "latin1.txt"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "1:ok\n2:caf\u{fffd}\n3:end\n"
+    );
+}
