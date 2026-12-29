@@ -46,10 +46,25 @@ impl Token {
     }
 }
 
+/// Where the body of a PostgreSQL `$$ … $$` or `$tag$ … $tag$` string opened at `start` begins.
+fn dollar_quote(chars: &[char], start: usize, before: &[Token]) -> Option<usize> {
+    let name = &chars[start + 1..];
+    let length = name.iter().position(|&c| !(c.is_alphanumeric() || c == '_'))?;
+    // DbUp writes variables like tags, as in `$schema$.users`. Only take a tag where code can start.
+    let code = match before {
+        [.., last] if last.is("AS") || last.is("DO") => true,
+        [.., last, _] => last.is("LANGUAGE"),
+        _ => false,
+    };
+    // `$1` is a parameter, so a tag never starts with a digit.
+    (name[length] == '$' && (length == 0 || code && !name[0].is_numeric())).then_some(start + length + 2)
+}
+
 pub(super) fn tokenize(sql: &str) -> Vec<Token> {
     let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
     let (mut i, mut counted, mut line) = (0, 0, 1);
+    let mut dollar_quotes = true;
     while i < chars.len() {
         let c = chars[i];
         line += chars[counted..i].iter().filter(|&&c| c == '\n').count();
@@ -83,6 +98,17 @@ pub(super) fn tokenize(sql: &str) -> Vec<Token> {
             }
             let kind = if c == '\'' { Kind::Text } else { Kind::Quoted };
             tokens.push(Token { text, kind, line });
+        } else if let Some(body) = (c == '$' && dollar_quotes).then(|| dollar_quote(&chars, i, &tokens)).flatten() {
+            let tag = &chars[i..body];
+            let delimiter = tokens.last().is_some_and(|t: &Token| t.is("DELIMITER"));
+            match chars[body..].windows(tag.len()).position(|w| w == tag).filter(|_| !delimiter) {
+                Some(length) => {
+                    tokens.push(Token { text: chars[body..body + length].iter().collect(), kind: Kind::Text, line });
+                    i = body + length + tag.len();
+                }
+                // MySQL's `DELIMITER $$` or an unclosed tag: this file does not quote with dollars.
+                None => dollar_quotes = false,
+            }
         } else if c.is_alphanumeric() || c == '_' || c == '$' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
@@ -203,6 +229,15 @@ impl Replay {
                 cursor.eat_all(&["IF", "EXISTS"]);
                 if let Some(name) = cursor.name() {
                     self.enums.remove(&name);
+                }
+            }
+        } else if cursor.eat("DO") {
+            // An anonymous block runs right away, unlike the body of a function.
+            for body in t.iter().filter(|t| t.kind == Kind::Text) {
+                let mut block = tokenize(&body.text);
+                block.iter_mut().for_each(|t| t.line += body.line - 1);
+                for statement in block.split(|t| t.is_punct(";")).filter(|s| !s.first().is_some_and(|t| t.is("DO"))) {
+                    self.statement(file, statement);
                 }
             }
         }
@@ -735,6 +770,80 @@ CREATE TABLE "Log" (mood "Mood");"#,
         );
         assert_eq!(replay.enums["Mood"], ["can't", "say'--;'", "ready"]);
         assert_eq!(replay.tables["Log"].line, 2);
+    }
+
+    #[test]
+    fn function_bodies_are_not_replayed() {
+        for (open, close) in [("$$", "$$"), ("$body$", "$body$"), ("$$BEGIN", "$$"), ("$é_1$", "$é_1$"), ("'", "'")] {
+            let mut replay = Replay::default();
+            replay.apply(
+                "m/001.sql",
+                &format!(
+                    "CREATE TABLE users (id INT PRIMARY KEY);
+CREATE OR REPLACE FUNCTION reset() RETURNS void AS {open}
+  -- don't run it now
+  PERFORM $1;
+  DROP TABLE users;
+  CREATE TABLE scratch (id INT);
+{close} LANGUAGE plpgsql;
+CREATE TABLE posts (id INT PRIMARY KEY);"
+                )
+                .replace("don't", if open == "'" { "do not" } else { "don't" }),
+            );
+            assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["posts", "users"], "{open}");
+            assert_eq!(replay.tables["posts"].line, 8, "{open}");
+        }
+    }
+
+    #[test]
+    fn anonymous_blocks_are_replayed() {
+        for block in ["DO $$ BEGIN", "DO $do$BEGIN", "DO LANGUAGE plpgsql $$ BEGIN", "DO LANGUAGE plpgsql $do$ BEGIN"] {
+            let mut replay = Replay::default();
+            let tag = if block.contains("$do$") { "$do$" } else { "$$" };
+            replay.apply(
+                "m/001.sql",
+                &format!(
+                    "CREATE TABLE users (id INT PRIMARY KEY);
+{block}
+  PERFORM 1;
+  CREATE TABLE posts (id INT PRIMARY KEY, user_id INT);
+  ALTER TABLE posts ADD CONSTRAINT author FOREIGN KEY (user_id) REFERENCES users(id);
+EXCEPTION WHEN duplicate_object THEN null;
+END {tag};
+ALTER TABLE posts ADD COLUMN title TEXT;"
+                ),
+            );
+            assert_eq!(replay.tables["posts"].line, 4, "{block}");
+            assert_eq!(replay.tables["posts"].columns.len(), 3, "{block}");
+            assert_eq!(replay.relations, [Relation { from: "posts.user_id".into(), to: "users.id".into(), on_delete: None }], "{block}");
+        }
+    }
+
+    #[test]
+    fn dollar_signs_outside_postgres_bodies_do_not_hide_tables() {
+        for sql in [
+            // The MySQL client ends routines with the delimiter it was given.
+            "DELIMITER $$
+CREATE PROCEDURE p() BEGIN SELECT 1; END
+$$
+CREATE PROCEDURE q() BEGIN SELECT 1; END
+$$
+DELIMITER ;
+CREATE TABLE a (id INT);
+DELIMITER $$
+CREATE PROCEDURE r() BEGIN SELECT 1; END
+$$
+DELIMITER ;
+CREATE TABLE b (id INT);",
+            "CREATE TABLE a (id$x INT, x$$ INT, y$$ INT); SELECT $1, $2; CREATE TABLE b (id INT);",
+            "CREATE TABLE $schema$.a (id INT); CREATE TABLE $schema$.b (id INT);",
+            "CREATE TABLE a (id INT); SELECT $$ ; CREATE TABLE b (id INT);",
+            "CREATE TABLE a (note TEXT DEFAULT '$$'); CREATE TABLE b (note TEXT DEFAULT '$$');",
+        ] {
+            let mut replay = Replay::default();
+            replay.apply("m/001.sql", sql);
+            assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"], "{sql}");
+        }
     }
 
     #[test]
