@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- In the project map's **Git** view, choose **Branch** to see changes
+  committed on HEAD since it diverged from a local branch you select.
+
 ### Fixed
 
 - Project Map shows the tables from goose, sql-migrate and dbmate migrations
