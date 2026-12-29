@@ -2,27 +2,31 @@
 
 ## Unreleased
 
+## 0.1.35 - 2026-12-29
+
 ### Added
 
-- In the project map's **Git** view, choose **Branch** to see changes
-  committed on HEAD since it diverged from a local branch you select.
+- In Project Map's **Git** view, choose **Branch** to compare committed
+  changes on HEAD with a local branch. The comparison starts at their
+  common ancestor and excludes staged and unstaged edits.
 
 ### Fixed
 
-- `owlr run` keeps a command's full output and exit code when the program
-  reading it pauses, for example a pager. Large output could be cut off and
-  reported as a failure.
-- Project Map no longer runs the SQL inside PostgreSQL function and procedure
-  bodies in migrations. A function that drops or creates a table when called
-  could remove that table from the map or add it.
-- `owlr read` no longer stops at the first line that is not valid UTF-8. It
-  shows `�` for the bytes it cannot read and goes on.
-- Project Map shows the tables from goose, sql-migrate and dbmate migrations
-  that keep their rollback in the same file. It no longer applies the
-  rollback, which removed the tables the migration had just created.
-- Project Map applies numbered SQL migrations in numeric order, so `V10`
-  follows `V2`. In folders with ten or more migrations, columns could be
-  missing or still listed after a migration dropped them.
+- When `owlr run` uses the editor terminal, pausing a reader such as a pager
+  no longer cuts off the command's output or loses its exit code. The
+  listener buffers up to 64 MiB per reader.
+- `owlr read` now shows `�` for invalid UTF-8 bytes and continues reading
+  the file with the original line numbers.
+- Project Map skips rollback sections in goose, sql-migrate and dbmate
+  migrations, so tables and columns created by the migration stay visible.
+- Project Map ignores SQL inside PostgreSQL function and procedure bodies
+  when reconstructing the schema from migrations.
+- Project Map applies numbered SQL migrations in the same folder in
+  numeric order, so `V10` follows `V2`.
+
+Platform packages include Owlr CLI 0.1.13. If you use the universal VSIX,
+update your separately installed CLI to 0.1.13 for the terminal, file reading
+and SQL migration fixes.
 
 ## 0.1.34 - 2026-12-28
 
