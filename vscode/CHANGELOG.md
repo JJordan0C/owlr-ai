@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- In the project map's **Git** view, choose **Branch** to see changes
+  committed on HEAD since it diverged from a local branch you select.
+
 ### Fixed
 
 - Project Map applies numbered SQL migrations in numeric order, so `V10`
