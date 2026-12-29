@@ -9,6 +9,9 @@
 
 ### Fixed
 
+- Project Map no longer runs the SQL inside PostgreSQL function and procedure
+  bodies in migrations. A function that drops or creates a table when called
+  could remove that table from the map or add it.
 - Project Map applies numbered SQL migrations in numeric order, so `V10`
   follows `V2`. In folders with ten or more migrations, columns could be
   missing or still listed after a migration dropped them.
