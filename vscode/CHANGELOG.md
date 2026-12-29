@@ -9,6 +9,9 @@
 
 ### Fixed
 
+- Project Map no longer runs the SQL inside PostgreSQL function and procedure
+  bodies in migrations. A function that drops or creates a table when called
+  could remove that table from the map or add it.
 - `owlr run` keeps a command's full output and exit code when the program
   reading it pauses, for example a pager. Large output could be cut off and
   reported as a failure.
