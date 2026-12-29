@@ -12,6 +12,8 @@
 - Project Map no longer runs the SQL inside PostgreSQL function and procedure
   bodies in migrations. A function that drops or creates a table when called
   could remove that table from the map or add it.
+- `owlr read` no longer stops at the first line that is not valid UTF-8. It
+  shows `�` for the bytes it cannot read and goes on.
 - Project Map shows the tables from goose, sql-migrate and dbmate migrations
   that keep their rollback in the same file. It no longer applies the
   rollback, which removed the tables the migration had just created.
