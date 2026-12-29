@@ -28,10 +28,14 @@ export async function trackedFiles(root: string, paths: string[], read: typeof r
 type State = "added" | "edited" | "removed" | "renamed" | "untracked" | "conflict";
 type Change = { file: string; kind: State; from?: string; plus: number; minus: number; binary?: boolean };
 type Read = typeof readGit;
-export type Changes = Awaited<ReturnType<typeof readChanges>>;
+type Branch = { id: string; label: string };
+export type Changes = {
+    branch: string; head: string; prefix: string; base: string; changes: Change[];
+    branches?: Branch[]; reason?: string;
+};
 const modes = [{ id: "local", label: "Local · HEAD to working tree" }, { id: "staged", label: "Staged · HEAD to index" },
-    { id: "commit", label: "Last commit · first parent to HEAD" }];
-export function gitMode(id: string) { return modes.some(m => m.id === id) ? id : "local"; }
+    { id: "commit", label: "Last commit · first parent to HEAD" }, { id: "branch", label: "Branch · Merge base to HEAD" }];
+export function gitMode(id: string) { return id.startsWith("branch:") || modes.some(m => m.id === id) ? id : "local"; }
 
 function paths(names: string, numstat: string) {
     const files = new Map<string, Change>();
@@ -65,7 +69,54 @@ function paths(names: string, numstat: string) {
 }
 
 const oid = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-export async function readChanges(root: string, mode: string, run: Read = readGit) {
+async function changedPaths(root: string, run: Read, ...revisions: string[]) {
+    const diff = (style: string) => run(root, "diff", "--no-ext-diff", "--no-textconv", "--relative", "--find-renames",
+        style, "-z", ...revisions, "--", ".");
+    return paths(...await Promise.all([diff("--name-status"), diff("--numstat")]));
+}
+
+function absent(error: { code?: unknown }) {
+    if (error.code !== 1) throw error;
+    return "";
+}
+
+async function branchChanges(root: string, mode: string, run: Read): Promise<Changes> {
+    const refs = await run(root, "for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads/");
+    const branches: Branch[] = [];
+    let target = "";
+    for (const line of refs.split(/\r?\n/)) {
+        const [ref, hash] = line.split("\0");
+        if (!ref.startsWith("refs/heads/") || !oid.test(hash)) continue;
+        const label = ref.slice("refs/heads/".length), id = "branch:" + label;
+        branches.push({ id, label });
+        if (id === mode) target = hash;
+    }
+    const unavailable = (reason: string): Changes => ({ branches, reason, head: "", branch: "", prefix: "", base: "", changes: [] });
+    if (!branches.length) return unavailable("No local branches are available.");
+    if (mode === "branch") return unavailable("Choose a local branch to compare with HEAD.");
+    if (!target) return unavailable("The selected local branch is no longer available.");
+    try {
+        const [where, tip, current] = await Promise.all([run(root, "rev-parse", "--show-prefix"),
+            run(root, "rev-parse", "--verify", "--quiet", "HEAD").catch(absent),
+            run(root, "symbolic-ref", "--quiet", "--short", "HEAD").catch(absent)]);
+        const head = tip.trim(), branch = current.trim() || "Detached " + head.slice(0, 8);
+        if (!head) return unavailable("HEAD has no commits yet.");
+        if (!oid.test(head)) return unavailable("No usable HEAD.");
+        // Only pass resolved object IDs to Git, never a revision supplied by the webview.
+        const base = (await run(root, "merge-base", "--all", target, head).catch(absent)).trim();
+        if (!base) return unavailable((await run(root, "rev-parse", "--is-shallow-repository")).trim() === "true"
+            ? "No common ancestor is available in this shallow repository." : "These branches have no common ancestor.");
+        if (base.includes("\n")) return unavailable("These branches have multiple merge bases. No single comparison is available.");
+        if (!oid.test(base)) return unavailable("No usable merge base.");
+        const files = await changedPaths(root, run, base, head);
+        return { branches, branch, head, prefix: where.replace(/\r?\n$/, ""), base, changes: [...files.values()] };
+    } catch {
+        return unavailable("Branch comparison unavailable. Check local history and Git access.");
+    }
+}
+
+export async function readChanges(root: string, mode: string, run: Read = readGit): Promise<Changes> {
+    if (mode === "branch" || mode.startsWith("branch:")) return branchChanges(root, mode, run);
     // Independent reads run together: the list opens after the slowest one, not after all of them.
     const [where, state] = await Promise.all([run(root, "rev-parse", "--show-prefix"), run(root, "status", "--porcelain=v2", "--branch", "-z",
         "--no-ahead-behind", mode === "local" ? "--untracked-files=all" : "--untracked-files=no", "--", ".")]);
@@ -87,9 +138,7 @@ export async function readChanges(root: string, mode: string, run: Read = readGi
         base = parent || empty();
     }
     // A single comparison against the same base accounts for both index and worktree changes.
-    const diff = (style: string) => run(root, "diff", "--no-ext-diff", "--no-textconv", "--relative", "--find-renames",
-        style, "-z", ...(mode === "staged" ? ["--cached"] : []), base, ...(mode === "commit" ? [head] : []), "--", ".");
-    const files = paths(...await Promise.all([diff("--name-status"), diff("--numstat")]));
+    const files = await changedPaths(root, run, ...(mode === "staged" ? ["--cached"] : []), base, ...(mode === "commit" ? [head] : []));
     if (mode !== "commit") for (let i = 0; i < status.length; i++) {
         const record = status[i];
         if (record.startsWith("2 ")) { i++; continue; }
@@ -151,10 +200,13 @@ export function gitReport(report: Changes | undefined, mode: string, explorer: M
         ...(c.binary || rank(c) !== 1 ? {} : { plus: c.plus, minus: c.minus }),
         note: [c.from && "From " + c.from, c.binary && "Binary"].filter(Boolean).join(" · ") || undefined
     }));
-    const summary = report ? report.branch + " · " + (report.head === "(initial)" ? "No commits yet" : report.head.slice(0, 8)) +
+    const git = report && !report.reason ? { branch: report.branch,
+        commit: report.head === "(initial)" ? "No commits yet" : report.head.slice(0, 8), plus, minus, binaries } : undefined;
+    const comparison = report?.branches ? " · Merge base with " + mode.slice("branch:".length) + " " + report.base.slice(0, 8) : "";
+    const summary = git ? git.branch + " · " + git.commit + comparison +
         " · " + delta(plus, minus) + " · " + files.length + " files" + (binaries ? " · " + binaries + " binary" : "") :
-        "Git data unavailable. Check this folder, local history and Git access.";
-    return { summary, options: modes, selected: mode, marks: marks.list(), total: files.length, rows, offset,
-        counts: [...counts], outside: marks.outside, totals: [...totals].map(([name, v]) => ({ name, ...v })),
-        git: report && { branch: report.branch, commit: report.head === "(initial)" ? "No commits yet" : report.head.slice(0, 8), plus, minus, binaries } };
+        report?.reason ?? "Git data unavailable. Check this folder, local history and Git access.";
+    return { summary, options: modes, selected: mode, ...(report?.branches && { branches: report.branches }),
+        git, marks: marks.list(), total: files.length, rows, offset,
+        counts: [...counts], outside: marks.outside, totals: [...totals].map(([name, v]) => ({ name, ...v })) };
 }

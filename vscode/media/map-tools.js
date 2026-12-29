@@ -16,7 +16,9 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
     };
     const hints = { Untracked: "New files are not counted in the line totals." };
     const clean = { local: ["No local changes", "The working tree matches the last commit."],
-        staged: ["Nothing staged", "Stage a file to compare it with the last commit."], commit: ["No files changed", "The last commit has no changes in this folder."] };
+        staged: ["Nothing staged", "Stage a file to compare it with the last commit."], commit: ["No files changed", "The last commit has no changes in this folder."],
+        branch: ["No committed changes", "HEAD matches the merge base in this folder."] };
+    const gitTab = id => id?.startsWith("branch:") ? "branch" : id;
     /** Rows per request. A list that grew by scrolling reloads all of its rows. */
     const page = 40;
     const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -174,13 +176,14 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
         return 0;
     }
 
-    function load() {
+    function load(refresh = false) {
         if (!lens || toolbar.hidden || !state) return;
         clearTimeout(listTimer);
         panel.setAttribute("aria-busy", "true");
         more = false;
         asked = selected;
-        send({ type: "lens", lens, ...scope(), request: ++request, selected, offset: 0, limit: Math.max(page, shown) });
+        send({ type: "lens", lens, ...scope(), request: ++request, selected, offset: 0, limit: Math.max(page, shown),
+            ...(refresh === true && { refresh: true }) });
     }
     function loadMore() {
         if (!lens || more || !report || shown >= report.total) return;
@@ -285,7 +288,7 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
         const head = add(panel, "div", "", "tool-head");
         add(head, "h2", titles[lens]).id = "map-tools-title";
         panel.setAttribute("aria-labelledby", "map-tools-title");
-        if (lens === "git") iconButton(head, "refresh", "Refresh Git", () => load(), "refresh", "tool-refresh");
+        if (lens === "git") iconButton(head, "refresh", "Refresh Git", () => load(true), "refresh", "tool-refresh");
     }
     /** A heading that folds what is under it. */
     function section(parent, key, label, count) {
@@ -396,10 +399,17 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
         }
     }
     function gitHead(top, data) {
+        const tab = gitTab(data.selected);
         segments(top, "Comparison", (data.options ?? []).map(({ id, label }) => {
             const [text, title] = label.split(" · ");
             return { id, text, title, control: "mode-" + id };
-        }), data.selected);
+        }), tab);
+        if (tab === "branch") {
+            const list = pick(top, "Base branch", [{ id: "branch", label: "Choose a base branch…" }, ...(data.branches ?? [])]);
+            const base = data.branches?.find(item => item.id === selected);
+            if (base) list.title = base.label;
+            list.addEventListener("change", () => list.removeAttribute("title"));
+        }
         const { git } = data;
         if (!git) return;
         const branch = add(top, "div", "", "tool-branch");
@@ -468,6 +478,7 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
             option.selected = item.id === selected;
         }
         list.addEventListener("change", () => choose(list.value));
+        return list;
     }
     function nothing(parent, title, text) {
         const box = add(parent, "div", "", "tool-empty");
@@ -519,7 +530,7 @@ window.createMapTools = function (send, scope, elements, reveal, compare, marks,
             const content = section(body, "excluded", "Not analyzed", data.components.length);
             for (const component of data.components) add(content, "p", component, "tool-hint");
         }
-        if (lens === "git" && data.git && !data.total) nothing(body, ...clean[data.selected] ?? clean.local);
+        if (lens === "git" && data.git && !data.total) nothing(body, ...clean[gitTab(data.selected)] ?? clean.local);
         if (lens === "impact" && !data.total && !data.waiting?.length) nothing(body, "No activity here yet", "Files appear as agents read and change them.");
         if (visible && lens === "impact" && (data.marks ?? []).some(([, op]) => op === "potential")) {
             const key = add(panel, "div", "", "tool-key");
