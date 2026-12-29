@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map no longer runs the SQL inside PostgreSQL function and procedure
+  bodies in migrations. A function that drops or creates a table when called
+  could remove that table from the map or add it.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added
