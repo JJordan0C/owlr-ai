@@ -16,7 +16,8 @@ use std::{
 
 pub const PREFIX: &[u8] = b"TERM ";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
-/// Requests the listener holds at once, running or queued in the editor.
+/// Requests the listener holds at once: running, queued in the editor or
+/// finished with output left to write.
 const MAX_JOBS: usize = 64;
 /// Bytes that may wait for one paused reader before its request is given up.
 const MAX_BACKLOG: usize = 64 * 1024 * 1024;
@@ -129,8 +130,9 @@ impl Bridge {
         }
         let mut jobs = self.jobs.lock().unwrap();
         // The editor answers every request with an exit status or an error,
-        // queued ones included, so each entry is removed in time.
-        if jobs.len() >= MAX_JOBS {
+        // queued ones included, so each entry is removed in time. A finished
+        // request keeps its slot until its writer has passed on the output.
+        if jobs.len() >= MAX_JOBS || *self.writers.0.lock().unwrap() >= MAX_JOBS {
             return write_line(&mut stream, &json!({"error":"Too many terminal requests"}));
         }
         jobs.insert(id, self.writer(stream));
@@ -359,15 +361,21 @@ mod tests {
     use super::*;
     use std::{io::Read, net::TcpListener};
 
-    /// A bridge with one running request, and the client's end of its socket.
-    fn running() -> (Bridge, TcpStream) {
+    /// Sends the bridge a request and returns the client's end of its socket.
+    fn request(bridge: &Bridge, id: u64) -> TcpStream {
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
-        let bridge = Bridge::default();
         let (stream, _) = server.accept().unwrap();
         bridge
-            .start(1, b"\"build\"", stream, &mut io::sink())
+            .start(id, b"\"build\"", stream, &mut io::sink())
             .unwrap();
+        client
+    }
+
+    /// A bridge with one running request, and the client's end of its socket.
+    fn running() -> (Bridge, TcpStream) {
+        let bridge = Bridge::default();
+        let client = request(&bridge, 1);
         (bridge, client)
     }
 
@@ -403,5 +411,41 @@ mod tests {
         }
         let last = BufReader::new(client).lines().last().unwrap().unwrap();
         assert!(last.contains("Output was not read in time"));
+    }
+
+    #[test]
+    fn a_finished_request_keeps_its_slot_until_its_output_is_read() {
+        let (bridge, mut paused) = running();
+        // More than the socket buffers hold, so the writer waits for the reader.
+        bridge.reply(1, &json!({"output":"x".repeat(32 * 1024 * 1024)}));
+        bridge.reply(1, &json!({"exit":0}));
+        assert!(bridge.jobs.lock().unwrap().is_empty());
+
+        let last = MAX_JOBS as u64;
+        for id in 2..=last {
+            request(&bridge, id);
+        }
+        assert_eq!(bridge.jobs.lock().unwrap().len(), MAX_JOBS - 1);
+
+        let mut refused = request(&bridge, last + 1);
+        assert!(!bridge.jobs.lock().unwrap().contains_key(&(last + 1)));
+        let mut refusal = String::new();
+        refused.read_to_string(&mut refusal).unwrap();
+        assert!(refusal.contains("Too many terminal requests"));
+
+        let mut text = String::new();
+        paused.read_to_string(&mut text).unwrap();
+        assert!(text.ends_with("{\"exit\":0}\n"));
+        let (count, ended) = &*bridge.writers;
+        let (count, wait) = ended
+            .wait_timeout_while(count.lock().unwrap(), Duration::from_secs(10), |n| {
+                *n >= MAX_JOBS
+            })
+            .unwrap();
+        assert!(!wait.timed_out(), "the slot was not released");
+        drop(count);
+
+        let _client = request(&bridge, last + 2);
+        assert!(bridge.jobs.lock().unwrap().contains_key(&(last + 2)));
     }
 }
