@@ -7,6 +7,12 @@
 - In the project map's **Git** view, choose **Branch** to see changes
   committed on HEAD since it diverged from a local branch you select.
 
+### Fixed
+
+- Project Map no longer runs the SQL inside PostgreSQL function and procedure
+  bodies in migrations. A function that drops or creates a table when called
+  could remove that table from the map or add it.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added
