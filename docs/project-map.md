@@ -975,7 +975,7 @@ without creating application modules.
 | Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
 | Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
 | `schema.prisma` | Tables, columns, enums and relations. |
-| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. |
+| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. Numbered files in a folder apply in numeric order. |
 | CQL (`*.cql`) | Cassandra tables, types and keys. |
 | Dependencies and Compose files | Which databases a package uses. |
 | Next.js `app/` and `pages/` | Pages, layouts and the links between them (`href`, `router.push`, `redirect`). |

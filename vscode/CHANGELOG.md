@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map applies numbered SQL migrations in numeric order, so `V10`
+  follows `V2`. In folders with ten or more migrations, columns could be
+  missing or still listed after a migration dropped them.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added
