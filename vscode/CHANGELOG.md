@@ -12,6 +12,8 @@
 - Project Map no longer runs the SQL inside PostgreSQL function and procedure
   bodies in migrations. A function that drops or creates a table when called
   could remove that table from the map or add it.
+- `owlr read` no longer stops at the first line that is not valid UTF-8. It
+  shows `�` for the bytes it cannot read and goes on.
 
 ## 0.1.34 - 2026-12-28
 
