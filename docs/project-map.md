@@ -553,7 +553,12 @@ editor. A file that is not in the snapshot yet opens in the editor directly.
 - **Git** defaults to tracked changes from HEAD to the working tree, so
   staged and unstaged edits to the same lines count once. **Staged**
   compares the index alone and **Last commit** compares HEAD with its first
-  parent. A first commit uses an empty tree. **By component** adds up the
+  parent. A first commit uses an empty tree. In **Branch**, choose a local
+  branch to see changes committed on HEAD since the two histories diverged.
+  The comparison excludes staged and unstaged edits and untracked files.
+  Owlr uses local history without fetching or switching branches. If Git
+  cannot find a single merge base, the panel explains why.
+  **By component** adds up the
   changes of each component. Select a deleted text file to read it at the
   comparison base. Untracked files, conflicts and binaries add no lines.
   **Refresh Git** reads local metadata independently of the graph. Changes
@@ -1062,7 +1067,8 @@ exact line ranges, even from a directory outside the project.
 Git mixes green, yellow and red
 on components with created, modified and deleted files. Both dim what was not
 touched. Git compares the working tree,
-stage or last commit independently of the selected task. Cleanup lists
+stage, last commit or changes since a local branch's merge base with HEAD
+independently of the selected task. Cleanup lists
 potentially unused files and explains gaps in coverage. None of these
 controls sends project data to an agent.
 
