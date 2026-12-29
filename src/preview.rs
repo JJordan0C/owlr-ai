@@ -54,9 +54,17 @@ pub fn run(read: bool, argument: &str, args: &[&str]) -> io::Result<()> {
         let input = BufReader::new(fs::File::open(&file)?);
         let mut out = BufWriter::new(io::stdout().lock());
         let mut shown = None;
-        for (i, line) in input.lines().enumerate().take(last).skip(first - 1) {
+        // Split on bytes: a file in another encoding is still worth reading.
+        for (i, line) in input
+            .split(b'\n')
+            .enumerate()
+            .take(last)
+            .skip(first - 1)
+        {
             let number = i + 1;
-            writeln!(out, "{number}:{}", line?)?;
+            let line = line?;
+            let line = line.strip_suffix(b"\r").unwrap_or(&line);
+            writeln!(out, "{number}:{}", String::from_utf8_lossy(line))?;
             shown = Some([first, number]);
         }
         out.flush()?;

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- `owlr read` no longer stops at the first line that is not valid UTF-8. It
+  shows `�` for the bytes it cannot read and goes on.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added
