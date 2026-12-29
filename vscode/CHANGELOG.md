@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- `owlr run` keeps a command's full output and exit code when the program
+  reading it pauses, for example a pager. Large output could be cut off and
+  reported as a failure.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added

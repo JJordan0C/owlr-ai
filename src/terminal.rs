@@ -5,7 +5,12 @@ use std::{
     env,
     io::{self, BufRead, BufReader, Write},
     net::{Shutdown, TcpStream},
-    sync::Mutex,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
     time::Duration,
 };
 
@@ -13,6 +18,10 @@ pub const PREFIX: &[u8] = b"TERM ";
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 /// Requests the listener holds at once, running or queued in the editor.
 const MAX_JOBS: usize = 64;
+/// Bytes that may wait for one paused reader before its request is given up.
+const MAX_BACKLOG: usize = 64 * 1024 * 1024;
+/// How long a closing listener keeps passing on answers it already has.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     let bytes = serde_json::to_vec(value)?;
@@ -21,10 +30,31 @@ pub(crate) fn write_line(writer: &mut impl Write, value: &Value) -> io::Result<(
     writer.flush()
 }
 
+/// The answers on their way to one `owlr run`. A thread of its own writes them,
+/// so a reader that pauses, such as a pager, delays only its own command.
+struct Job {
+    frames: mpsc::Sender<Vec<u8>>,
+    backlog: Arc<AtomicUsize>,
+}
+
+impl Job {
+    /// Returns false once the client is gone.
+    fn send(&self, message: &Value) -> bool {
+        let mut frame = message.to_string().into_bytes();
+        frame.push(b'\n');
+        self.backlog.fetch_add(frame.len(), Ordering::Relaxed);
+        self.frames.send(frame).is_ok()
+    }
+}
+
 /// Open terminal requests by id. The editor runs each agent's commands in a
 /// limited number of tabs and queues the rest, so the bridge only relays.
 #[derive(Default)]
-pub struct Bridge(Mutex<HashMap<u64, TcpStream>>);
+pub struct Bridge {
+    jobs: Mutex<HashMap<u64, Job>>,
+    /// Writer threads still running. A finished job can have answers left to write.
+    writers: Arc<(Mutex<usize>, Condvar)>,
+}
 
 #[derive(Clone, Copy, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -97,13 +127,13 @@ impl Bridge {
         if command.trim().is_empty() || command.len() > 65536 || command.contains('\0') {
             return write_line(&mut stream, &json!({"error":"Invalid terminal command"}));
         }
-        let mut jobs = self.0.lock().unwrap();
+        let mut jobs = self.jobs.lock().unwrap();
         // The editor answers every request with an exit status or an error,
         // queued ones included, so each entry is removed in time.
         if jobs.len() >= MAX_JOBS {
             return write_line(&mut stream, &json!({"error":"Too many terminal requests"}));
         }
-        jobs.insert(id, stream);
+        jobs.insert(id, self.writer(stream));
         editor.write_all(PREFIX)?;
         let mut job = json!({"request":id,"command":command,"agent":agent});
         if let Some(session) = session_id.filter(|s| !s.is_empty() && s.len() <= 256) {
@@ -112,16 +142,50 @@ impl Bridge {
         write_line(editor, &job)
     }
 
+    fn writer(&self, mut stream: TcpStream) -> Job {
+        // The handshake deadline would drop a client that merely reads slowly.
+        // This fails only on a closed socket, which the first write reports.
+        let _ = stream.set_write_timeout(None);
+        let (frames, waiting) = mpsc::channel::<Vec<u8>>();
+        let backlog = Arc::new(AtomicUsize::new(0));
+        let left = Arc::clone(&backlog);
+        let writers = Arc::clone(&self.writers);
+        *writers.0.lock().unwrap() += 1;
+        thread::spawn(move || {
+            for frame in waiting {
+                if stream.write_all(&frame).is_err() {
+                    break;
+                }
+                left.fetch_sub(frame.len(), Ordering::Relaxed);
+            }
+            drop(stream);
+            *writers.0.lock().unwrap() -= 1;
+            writers.1.notify_all();
+        });
+        Job { frames, backlog }
+    }
+
     // Called only for messages arriving from the extension's private stdin pipe.
     pub fn reply(&self, id: u64, message: &Value) {
-        let mut jobs = self.0.lock().unwrap();
-        let Some(stream) = jobs.get_mut(&id) else {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(job) = jobs.get(&id) else {
             return;
         };
         let finished = !message["error"].is_null() || !message["exit"].is_null();
-        if write_line(stream, message).is_err() || finished {
+        if !finished && job.backlog.load(Ordering::Relaxed) > MAX_BACKLOG {
+            job.send(&json!({"error":
+                "Output was not read in time. The command may still be running in its terminal tab"}));
+            jobs.remove(&id);
+        } else if !job.send(message) || finished {
             jobs.remove(&id);
         }
+    }
+
+    /// Lets the writers finish before the listener's process exits.
+    pub fn close(&self) {
+        self.jobs.lock().unwrap().clear();
+        let (count, ended) = &*self.writers;
+        let _ = ended.wait_timeout_while(count.lock().unwrap(), CLOSE_TIMEOUT, |n| *n > 0);
     }
 }
 
@@ -288,4 +352,56 @@ fn next_reply(reader: &mut Reader) -> io::Result<Value> {
         ));
     }
     Ok(serde_json::from_str(&line)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, net::TcpListener};
+
+    /// A bridge with one running request, and the client's end of its socket.
+    fn running() -> (Bridge, TcpStream) {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let bridge = Bridge::default();
+        let (stream, _) = server.accept().unwrap();
+        bridge
+            .start(1, b"\"build\"", stream, &mut io::sink())
+            .unwrap();
+        (bridge, client)
+    }
+
+    #[test]
+    fn closing_passes_on_the_answers_already_received() {
+        let (bridge, mut client) = running();
+        let output = "x".repeat(1024 * 1024);
+        for _ in 0..8 {
+            bridge.reply(1, &json!({"output":output}));
+        }
+        bridge.reply(1, &json!({"exit":0}));
+        let reader = thread::spawn(move || {
+            let mut text = String::new();
+            client.read_to_string(&mut text).unwrap();
+            text
+        });
+        bridge.close();
+        assert_eq!(*bridge.writers.0.lock().unwrap(), 0);
+        let text = reader.join().unwrap();
+        assert_eq!(text.lines().count(), 9);
+        assert!(text.ends_with("{\"exit\":0}\n"));
+    }
+
+    #[test]
+    fn a_reader_that_never_catches_up_gets_an_error() {
+        let (bridge, client) = running();
+        let message = json!({"output":"x".repeat(4 * 1024 * 1024)});
+        let mut sent = 0;
+        while !bridge.jobs.lock().unwrap().is_empty() {
+            bridge.reply(1, &message);
+            sent += 1;
+            assert!(sent < 64, "the backlog has no limit");
+        }
+        let last = BufReader::new(client).lines().last().unwrap().unwrap();
+        assert!(last.contains("Output was not read in time"));
+    }
 }
