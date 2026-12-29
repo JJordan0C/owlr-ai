@@ -1,4 +1,4 @@
-//! Replays SQL schema files and migrations, in path order, into tables,
+//! Replays SQL schema files and migrations, in the order they apply, into tables,
 //! enums and relations, and records every column rename as evidence for diffs.
 
 use super::model::{Column, Relation, Rename, Table};
@@ -19,6 +19,48 @@ pub fn is_schema_file(file: &str) -> bool {
         || file
             .split('/')
             .any(|segment| matches!(segment, "migrations" | "migration" | "migrate"))
+}
+
+/// The number at the start of a migration's file name, such as `10_email.sql`,
+/// `1.10_email.sql` or Flyway's `V1_10__email.sql`.
+fn version(file: &str) -> Option<(u8, Vec<(usize, &str)>)> {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    // Flyway applies its repeatable migrations after every version.
+    if name.starts_with("R__") {
+        return Some((2, Vec::new()));
+    }
+    let flyway = name.strip_prefix(['V', 'v']);
+    let rest = flyway.unwrap_or(name);
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || (c == '_' && flyway.is_some()))).unwrap_or(rest.len());
+    let number = rest[..end].split("__").next()?;
+    let parts: Vec<_> = number
+        .split(['.', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let digits = part.trim_start_matches('0');
+            // Outside Flyway, dates compare as text: 20230102120000 stays before 20230103.
+            (if flyway.is_some() { digits.len() } else { digits.len().min(8) }, digits)
+        })
+        .collect();
+    (!parts.is_empty()).then_some((flyway.is_some().into(), parts))
+}
+
+/// Takes files in path order and sorts the numbered ones of each folder by
+/// number, so that `V10` follows `V2`. Every other file keeps its place.
+pub fn in_migration_order<'a>(files: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<(&'a String, &'a String)> {
+    let mut files: Vec<_> = files.collect();
+    let mut folders: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, (file, _)) in files.iter().enumerate().filter(|(_, (file, _))| version(file).is_some()) {
+        folders.entry(file.rsplit_once('/').map_or("", |(folder, _)| folder)).or_default().push(i);
+    }
+    for places in folders.values() {
+        let mut numbered: Vec<_> = places.iter().map(|&i| files[i]).collect();
+        numbered.sort_by_cached_key(|&(file, _)| version(file));
+        for (&place, file) in places.iter().zip(numbered) {
+            files[place] = file;
+        }
+    }
+    files
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -580,6 +622,7 @@ impl<'a> Cursor<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixtures::{model, rows};
     use super::*;
 
     fn columns(replay: &Replay, table: &str) -> Vec<(String, String, bool)> {
@@ -897,5 +940,41 @@ CREATE TABLE "Post" ("id" INT PRIMARY KEY, "author_id" INT REFERENCES "User"("id
                 },
             ]
         );
+    }
+
+    #[test]
+    fn numbered_migrations_are_replayed_in_numeric_order() {
+        let order = |files: &[&str]| {
+            let files: BTreeMap<String, String> = files.iter().map(|f| (f.to_string(), String::new())).collect();
+            in_migration_order(files.iter()).into_iter().map(|(file, _)| file.clone()).collect::<Vec<_>>()
+        };
+        for expected in [
+            &["m/1_a.up.sql", "m/2_b.up.sql", "m/10_c.up.sql"][..],
+            &["m/0_a.sql", "m/01_b.sql", "m/2_c.sql", "m/010_d.sql"],
+            &["m/V1__a.sql", "m/V1_1__b.sql", "m/V1.2__c.sql", "m/V1_10__d.sql", "m/V2__1st.sql", "m/V10__e.sql", "m/R__view.sql"],
+            &["m/1.sql", "m/1.2.0.sql", "m/1.10.0.sql", "m/2.sql"],
+            // The same version keeps the order of the names.
+            &["m/2_a.down.sql", "m/2_a.up.sql", "m/10_b.down.sql", "m/10_b.up.sql"],
+            // Dates already sort by name, with or without a time.
+            &["m/7_a.sql", "m/20230102120000_b.sql", "m/20230103_c.sql", "m/20230103120000_d.sql"],
+            &["m/V20230103__a.sql", "m/V20230102120000__b.sql", "m/V99999999999999999999999__c.sql"],
+            // Other files and folders keep their place, such as a dump of the final schema.
+            &["a/2_z.sql", "a/10_a.sql", "a/3/1.sql", "a/schema.sql", "b/1_x.sql", "b/view.sql"],
+            &["m/10_a/migration.sql", "m/2_b/migration.sql"],
+        ] {
+            assert_eq!(order(expected), expected);
+        }
+    }
+
+    #[test]
+    fn a_tenth_migration_changes_the_table_of_the_second() {
+        let folder = "src/main/resources/db/migration";
+        let model = model(&[
+            (&format!("{folder}/V1__orders.sql"), "CREATE TABLE orders (id INT PRIMARY KEY);"),
+            (&format!("{folder}/V2__users.sql"), "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);"),
+            (&format!("{folder}/V10__email.sql"), "ALTER TABLE users ADD COLUMN email TEXT;"),
+            (&format!("{folder}/V11__name.sql"), "ALTER TABLE users DROP COLUMN name;"),
+        ]);
+        assert_eq!(rows(&model, "users"), ["id INT", "email TEXT?"]);
     }
 }

@@ -20,6 +20,9 @@
 - Project Map shows the tables from goose, sql-migrate and dbmate migrations
   that keep their rollback in the same file. It no longer applies the
   rollback, which removed the tables the migration had just created.
+- Project Map applies numbered SQL migrations in numeric order, so `V10`
+  follows `V2`. In folders with ten or more migrations, columns could be
+  missing or still listed after a migration dropped them.
 
 ## 0.1.34 - 2026-12-28
 

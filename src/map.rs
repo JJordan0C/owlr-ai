@@ -221,7 +221,7 @@ fn database(project: &Project, model: &mut Model) {
         project.texts.iter().filter(|(f, _)| f.ends_with(".prisma")).map(|(f, t)| (f.as_str(), t.as_str())),
     );
     let mut replay = sql::Replay::default();
-    for (file, text) in project.texts.iter().filter(|(f, _)| f.ends_with(".sql")) {
+    for (file, text) in sql::in_migration_order(project.texts.iter().filter(|(f, _)| f.ends_with(".sql"))) {
         replay.apply(file, text);
     }
     if !replay.tables.is_empty() || !replay.renames.is_empty() {
