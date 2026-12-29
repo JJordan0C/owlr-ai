@@ -323,6 +323,9 @@ pub fn run() -> io::Result<()> {
                 output.flush()?;
             }
         }
+        // A new listener can take over the workspace while the last answers go out.
+        drop(server);
+        terminal.close();
         Ok(())
     }
 }
