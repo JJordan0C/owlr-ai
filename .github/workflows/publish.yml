@@ -54,6 +54,10 @@ jobs:
             throw "Tag $env:GITHUB_REF_NAME does not match extension version $($manifest.version)."
           }
 
+      - name: Check release changelog
+        if: env.OWLR_BUILD == 'release'
+        run: node vscode/scripts/check-changelog.cjs
+
       - uses: ./.github/actions/test
         with:
           # Keep one full suite per host. All packages still gate publication.
