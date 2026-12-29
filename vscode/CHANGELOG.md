@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map shows the tables from goose, sql-migrate and dbmate migrations
+  that keep their rollback in the same file. It no longer applies the
+  rollback, which removed the tables the migration had just created.
+
 ## 0.1.34 - 2026-12-28
 
 ### Added

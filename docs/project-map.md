@@ -798,7 +798,7 @@ take the colour of the database.
 | Mongoose | `new Schema` and NestJS `@Schema` classes, nested schemas, `ref` and indexes. |
 | SQLAlchemy | Declarative classes and `Table`, with Flask-SQLAlchemy and SQLModel. `secondary` tables are join tables. |
 | Beanie | Documents, embedded Pydantic models, links, indexes and access sites. |
-| SQL | `CREATE TABLE` and `ALTER TABLE` in migrations and schema files. A mapper in the same package replaces them. |
+| SQL | `CREATE TABLE` and `ALTER TABLE` in migrations and schema files. Rollback sections of goose, sql-migrate and dbmate files are skipped. A mapper in the same package replaces them. |
 | Cassandra | CQL tables and types, and cqlengine models. `PK` marks the partition key and `CK` the clustering key. |
 | Redis and Valkey | The key patterns in JavaScript, TypeScript and Python calls. |
 
