@@ -123,9 +123,38 @@ pub(super) fn tokenize(sql: &str) -> Vec<Token> {
     tokens
 }
 
+/// Some tools keep a migration and its rollback in one file, split by comments:
+/// `-- +goose Down`, `-- +migrate Down` (sql-migrate) or `-- migrate:down` (dbmate).
+/// Drops the rollback sections and keeps their line breaks, so later lines keep their numbers.
+fn without_rollbacks(sql: &str) -> String {
+    let mut rollback = false;
+    let mut kept = String::with_capacity(sql.len());
+    for line in sql.split_inclusive('\n') {
+        if let Some(comment) = line.strip_prefix("--") {
+            let mut words = comment.split_whitespace();
+            let direction = match words.next() {
+                Some("+goose" | "+migrate") => words.next(),
+                Some(word) => word.strip_prefix("migrate:"),
+                None => None,
+            };
+            match direction {
+                Some(d) if d.eq_ignore_ascii_case("down") => rollback = true,
+                Some(d) if d.eq_ignore_ascii_case("up") => rollback = false,
+                _ => {}
+            }
+        }
+        if !rollback {
+            kept.push_str(line);
+        } else if line.ends_with('\n') {
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
 impl Replay {
     pub fn apply(&mut self, file: &str, sql: &str) {
-        for statement in tokenize(sql).split(|t| t.is_punct(";")) {
+        for statement in tokenize(&without_rollbacks(sql)).split(|t| t.is_punct(";")) {
             self.statement(file, statement);
         }
     }
@@ -604,6 +633,66 @@ ALTER TYPE "Role" ADD VALUE 'C';"#,
             replay.renames,
             [Rename { table: "Post".into(), from: "price".into(), to: "priceCents".into(), evidence: "m/0002/migration.sql".into() }]
         );
+    }
+
+    #[test]
+    fn rollback_sections_are_not_replayed() {
+        for (up, down) in [
+            ("-- +goose Up", "-- +goose Down"),
+            ("-- +goose up", "-- +goose down"),
+            ("-- +migrate Up", "-- +migrate Down notransaction"),
+            ("-- migrate:up", "-- migrate:down transaction:false"),
+            ("--migrate:up", "--migrate:down"),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let mut replay = Replay::default();
+                let first = [up, "CREATE TABLE users (id INT PRIMARY KEY);", down, "-- don't keep it", "DROP TABLE users;", ""];
+                let second = [up, "ALTER TABLE users ADD COLUMN email TEXT;", down, "ALTER TABLE users DROP COLUMN email;"];
+                replay.apply("m/001.sql", &first.join(newline));
+                replay.apply("m/002.sql", &second.join(newline));
+                assert_eq!(
+                    columns(&replay, "users"),
+                    [("id".into(), "INT".into(), false), ("email".into(), "TEXT".into(), true)],
+                    "{down:?} with {newline:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_up_section_after_a_rollback_is_replayed() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/001.sql",
+            "-- migrate:up
+CREATE TABLE a (id INT);
+-- migrate:down
+DROP TABLE a;
+-- migrate:up
+CREATE TABLE b (id INT);
+-- migrate:down
+DROP TABLE b;
+",
+        );
+        assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(replay.tables["b"].line, 6);
+    }
+
+    #[test]
+    fn other_comments_do_not_start_a_rollback() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/001.sql",
+            "-- +goose Up
+-- +goose StatementBegin
+CREATE TABLE a (id INT);
+-- +goose StatementEnd
+-- down
+-- To undo, see the section after migrate:down
+CREATE TABLE b (id INT);
+",
+        );
+        assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"]);
     }
 
     #[test]
