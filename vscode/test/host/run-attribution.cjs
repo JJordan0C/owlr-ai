@@ -1,7 +1,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
+const { spawn, execFileSync } = require("node:child_process");
 
 const executable = process.env.VSCODE_EXECUTABLE;
 if (!executable) throw Error("Set VSCODE_EXECUTABLE to the VS Code program.");
@@ -23,15 +23,19 @@ const linuxFlags = process.platform === "linux"
     ? ["--disable-gpu", ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])]
     : [];
 const detached = process.platform !== "win32";
+const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(executable);
 const child = spawn(executable, [at("workspace"), "--extensionDevelopmentPath=" + at("harness"),
     "--extensionTestsPath=" + path.join(__dirname, "attribution.cjs"), "--user-data-dir=" + at("user"),
     "--extensions-dir=" + at("extensions"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes",
-    "--use-inmemory-secretstorage", ...linuxFlags], { env, detached, stdio: ["ignore", "ignore", "inherit"] });
+    "--use-inmemory-secretstorage", ...linuxFlags], { env, detached, shell, stdio: ["ignore", "ignore", "inherit"] });
 function killEditor(signal = "SIGTERM") {
     if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
     try {
         if (detached) process.kill(-child.pid, signal);
-        else child.kill(signal);
+        else if (process.platform === "win32") {
+            try { execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" }); }
+            catch { child.kill(signal); }
+        } else child.kill(signal);
     } catch { /* already exited */ }
 }
 const deadline = setTimeout(() => {

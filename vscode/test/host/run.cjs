@@ -47,10 +47,12 @@ const linuxFlags = process.platform === "linux"
     ? ["--disable-gpu", ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])]
     : [];
 const detached = process.platform !== "win32";
-const child = spawn(editor(), [workspace, "--extensionDevelopmentPath=" + extension, ...tests,
+const editorBin = editor();
+const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(editorBin);
+const child = spawn(editorBin, [workspace, "--extensionDevelopmentPath=" + extension, ...tests,
     "--user-data-dir=" + at("user"), "--extensions-dir=" + at("extensions"),
     "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage", ...linuxFlags], {
-    env, detached, stdio: ["ignore", "ignore", "pipe"]
+    env, detached, shell, stdio: ["ignore", "ignore", "pipe"]
 });
 let stderr = "";
 child.stderr?.on("data", chunk => {
@@ -63,7 +65,10 @@ function killEditor(signal = "SIGTERM") {
     if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
     try {
         if (detached) process.kill(-child.pid, signal);
-        else child.kill(signal);
+        else if (process.platform === "win32") {
+            try { execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" }); }
+            catch { child.kill(signal); }
+        } else child.kill(signal);
     } catch { /* already exited */ }
 }
 function terminateEditor() {
