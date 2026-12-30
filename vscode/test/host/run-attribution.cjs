@@ -19,16 +19,31 @@ fs.writeFileSync(at("user/User/settings.json"), JSON.stringify({
 const env = { ...process.env, HOME: at("home"), USERPROFILE: at("home"),
     OWLR_TEST_LOG: at("result.log"), OWLR_EXTENSION: extension };
 for (const name of Object.keys(env)) if (/^(ELECTRON_|VSCODE_|CLAUDE_CODE|OWLR_PORT)/.test(name)) delete env[name];
+const linuxFlags = process.platform === "linux"
+    ? ["--disable-gpu", ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])]
+    : [];
+const detached = process.platform !== "win32";
 const child = spawn(executable, [at("workspace"), "--extensionDevelopmentPath=" + at("harness"),
     "--extensionTestsPath=" + path.join(__dirname, "attribution.cjs"), "--user-data-dir=" + at("user"),
     "--extensions-dir=" + at("extensions"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes",
-    "--use-inmemory-secretstorage"], { env, stdio: ["ignore", "ignore", "inherit"] });
-const deadline = setTimeout(() => child.kill(), 60_000);
+    "--use-inmemory-secretstorage", ...linuxFlags], { env, detached, stdio: ["ignore", "ignore", "inherit"] });
+function killEditor(signal = "SIGTERM") {
+    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    try {
+        if (detached) process.kill(-child.pid, signal);
+        else child.kill(signal);
+    } catch { /* already exited */ }
+}
+const deadline = setTimeout(() => {
+    killEditor("SIGTERM");
+    setTimeout(() => killEditor("SIGKILL"), 2000).unref();
+}, 60_000);
 child.on("error", error => console.error(error));
 child.on("close", code => {
     clearTimeout(deadline);
+    killEditor("SIGTERM");
     const result = fs.existsSync(at("result.log")) ? fs.readFileSync(at("result.log"), "utf8") : "VS Code did not run the tests.\n";
     process.stdout.write(result);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    process.exitCode = code === 0 && /^done$/m.test(result) ? 0 : 1;
+    process.exitCode = code === 0 && /^done$/m.test(result) && !/^FAIL /m.test(result) ? 0 : 1;
 });
