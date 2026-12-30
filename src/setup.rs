@@ -7,6 +7,7 @@ mod live;
 pub mod panel;
 pub(crate) mod scan;
 mod skill;
+mod status_json;
 pub mod wizard;
 
 use crate::ui;
@@ -38,6 +39,10 @@ pub fn report(agents: &[&str], mode: Mode) -> ExitCode {
     let inspect = mode == Mode::Inspect;
     ui::title(if inspect { "Status" } else { "Agent setup" });
     report_agents(agents, mode)
+}
+
+pub fn report_json() -> ExitCode {
+    status_json::run()
 }
 
 fn report_agents(agents: &[&str], mode: Mode) -> ExitCode {

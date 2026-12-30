@@ -1,4 +1,4 @@
-//! Replays SQL schema files and migrations, in path order, into tables,
+//! Replays SQL schema files and migrations, in the order they apply, into tables,
 //! enums and relations, and records every column rename as evidence for diffs.
 
 use super::model::{Column, Relation, Rename, Table};
@@ -19,6 +19,48 @@ pub fn is_schema_file(file: &str) -> bool {
         || file
             .split('/')
             .any(|segment| matches!(segment, "migrations" | "migration" | "migrate"))
+}
+
+/// The number at the start of a migration's file name, such as `10_email.sql`,
+/// `1.10_email.sql` or Flyway's `V1_10__email.sql`.
+fn version(file: &str) -> Option<(u8, Vec<(usize, &str)>)> {
+    let name = file.rsplit('/').next().unwrap_or(file);
+    // Flyway applies its repeatable migrations after every version.
+    if name.starts_with("R__") {
+        return Some((2, Vec::new()));
+    }
+    let flyway = name.strip_prefix(['V', 'v']);
+    let rest = flyway.unwrap_or(name);
+    let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.' || (c == '_' && flyway.is_some()))).unwrap_or(rest.len());
+    let number = rest[..end].split("__").next()?;
+    let parts: Vec<_> = number
+        .split(['.', '_'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let digits = part.trim_start_matches('0');
+            // Outside Flyway, dates compare as text: 20230102120000 stays before 20230103.
+            (if flyway.is_some() { digits.len() } else { digits.len().min(8) }, digits)
+        })
+        .collect();
+    (!parts.is_empty()).then_some((flyway.is_some().into(), parts))
+}
+
+/// Takes files in path order and sorts the numbered ones of each folder by
+/// number, so that `V10` follows `V2`. Every other file keeps its place.
+pub fn in_migration_order<'a>(files: impl Iterator<Item = (&'a String, &'a String)>) -> Vec<(&'a String, &'a String)> {
+    let mut files: Vec<_> = files.collect();
+    let mut folders: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, (file, _)) in files.iter().enumerate().filter(|(_, (file, _))| version(file).is_some()) {
+        folders.entry(file.rsplit_once('/').map_or("", |(folder, _)| folder)).or_default().push(i);
+    }
+    for places in folders.values() {
+        let mut numbered: Vec<_> = places.iter().map(|&i| files[i]).collect();
+        numbered.sort_by_cached_key(|&(file, _)| version(file));
+        for (&place, file) in places.iter().zip(numbered) {
+            files[place] = file;
+        }
+    }
+    files
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,10 +88,25 @@ impl Token {
     }
 }
 
+/// Where the body of a PostgreSQL `$$ … $$` or `$tag$ … $tag$` string opened at `start` begins.
+fn dollar_quote(chars: &[char], start: usize, before: &[Token]) -> Option<usize> {
+    let name = &chars[start + 1..];
+    let length = name.iter().position(|&c| !(c.is_alphanumeric() || c == '_'))?;
+    // DbUp writes variables like tags, as in `$schema$.users`. Only take a tag where code can start.
+    let code = match before {
+        [.., last] if last.is("AS") || last.is("DO") => true,
+        [.., last, _] => last.is("LANGUAGE"),
+        _ => false,
+    };
+    // `$1` is a parameter, so a tag never starts with a digit.
+    (name[length] == '$' && (length == 0 || code && !name[0].is_numeric())).then_some(start + length + 2)
+}
+
 pub(super) fn tokenize(sql: &str) -> Vec<Token> {
     let chars: Vec<char> = sql.chars().collect();
     let mut tokens = Vec::new();
     let (mut i, mut counted, mut line) = (0, 0, 1);
+    let mut dollar_quotes = true;
     while i < chars.len() {
         let c = chars[i];
         line += chars[counted..i].iter().filter(|&&c| c == '\n').count();
@@ -83,6 +140,17 @@ pub(super) fn tokenize(sql: &str) -> Vec<Token> {
             }
             let kind = if c == '\'' { Kind::Text } else { Kind::Quoted };
             tokens.push(Token { text, kind, line });
+        } else if let Some(body) = (c == '$' && dollar_quotes).then(|| dollar_quote(&chars, i, &tokens)).flatten() {
+            let tag = &chars[i..body];
+            let delimiter = tokens.last().is_some_and(|t: &Token| t.is("DELIMITER"));
+            match chars[body..].windows(tag.len()).position(|w| w == tag).filter(|_| !delimiter) {
+                Some(length) => {
+                    tokens.push(Token { text: chars[body..body + length].iter().collect(), kind: Kind::Text, line });
+                    i = body + length + tag.len();
+                }
+                // MySQL's `DELIMITER $$` or an unclosed tag: this file does not quote with dollars.
+                None => dollar_quotes = false,
+            }
         } else if c.is_alphanumeric() || c == '_' || c == '$' {
             let start = i;
             while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_' || chars[i] == '$') {
@@ -97,9 +165,38 @@ pub(super) fn tokenize(sql: &str) -> Vec<Token> {
     tokens
 }
 
+/// Some tools keep a migration and its rollback in one file, split by comments:
+/// `-- +goose Down`, `-- +migrate Down` (sql-migrate) or `-- migrate:down` (dbmate).
+/// Drops the rollback sections and keeps their line breaks, so later lines keep their numbers.
+fn without_rollbacks(sql: &str) -> String {
+    let mut rollback = false;
+    let mut kept = String::with_capacity(sql.len());
+    for line in sql.split_inclusive('\n') {
+        if let Some(comment) = line.strip_prefix("--") {
+            let mut words = comment.split_whitespace();
+            let direction = match words.next() {
+                Some("+goose" | "+migrate") => words.next(),
+                Some(word) => word.strip_prefix("migrate:"),
+                None => None,
+            };
+            match direction {
+                Some(d) if d.eq_ignore_ascii_case("down") => rollback = true,
+                Some(d) if d.eq_ignore_ascii_case("up") => rollback = false,
+                _ => {}
+            }
+        }
+        if !rollback {
+            kept.push_str(line);
+        } else if line.ends_with('\n') {
+            kept.push('\n');
+        }
+    }
+    kept
+}
+
 impl Replay {
     pub fn apply(&mut self, file: &str, sql: &str) {
-        for statement in tokenize(sql).split(|t| t.is_punct(";")) {
+        for statement in tokenize(&without_rollbacks(sql)).split(|t| t.is_punct(";")) {
             self.statement(file, statement);
         }
     }
@@ -176,16 +273,21 @@ impl Replay {
                     self.enums.remove(&name);
                 }
             }
+        } else if cursor.eat("DO") {
+            // An anonymous block runs right away, unlike the body of a function.
+            for body in t.iter().filter(|t| t.kind == Kind::Text) {
+                let mut block = tokenize(&body.text);
+                block.iter_mut().for_each(|t| t.line += body.line - 1);
+                for statement in block.split(|t| t.is_punct(";")).filter(|s| !s.first().is_some_and(|t| t.is("DO"))) {
+                    self.statement(file, statement);
+                }
+            }
         }
     }
 
     /// One entry of a `CREATE TABLE` body: a column or a table constraint.
     fn definition(&mut self, table_name: &str, t: &[Token], table: &mut Table) {
-        let Some(first) = t.first() else { return };
-        if ["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "INDEX", "KEY", "EXCLUDE"]
-            .iter()
-            .any(|k| first.is(k))
-        {
+        if is_constraint(t) {
             self.foreign_key(table_name, t);
             constraint(table, t);
             return;
@@ -200,7 +302,7 @@ impl Replay {
     fn alter(&mut self, file: &str, table: &str, t: &[Token]) {
         let mut cursor = Cursor { t, i: 0 };
         if cursor.eat("ADD") {
-            if cursor.peek_any(&["CONSTRAINT", "PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "EXCLUDE"]) {
+            if is_constraint(&t[cursor.i..]) {
                 self.foreign_key(table, &t[cursor.i..]);
                 if let Some(entry) = self.tables.get_mut(table) {
                     constraint(entry, &t[cursor.i..]);
@@ -326,6 +428,30 @@ impl Replay {
         self.relations.push(Relation { from, to, on_delete });
         self.relations.sort();
     }
+}
+
+/// Whether an entry declares a constraint or a MySQL index instead of a column.
+fn is_constraint(t: &[Token]) -> bool {
+    let mut cursor = Cursor { t, i: 0 };
+    if cursor.peek_any(&["CONSTRAINT", "PRIMARY", "UNIQUE", "FOREIGN", "CHECK", "EXCLUDE"]) {
+        return true;
+    }
+    if !cursor.eat("KEY") && !cursor.eat("INDEX") {
+        return false;
+    }
+    // `KEY [name] [USING type] (columns)` is an index, `key TEXT` a column.
+    if !cursor.peek_any(&["USING"]) {
+        cursor.name();
+    }
+    if cursor.eat("USING") {
+        cursor.name();
+    }
+    // The group of a type such as `VARCHAR(255)` or `ENUM('a')` starts with a value.
+    cursor.group().first().is_some_and(|t| match t.kind {
+        Kind::Word => !t.text.chars().all(|c| c.is_ascii_digit()),
+        Kind::Text => false,
+        Kind::Quoted | Kind::Punct => true,
+    })
 }
 
 fn column(t: &[Token]) -> Option<Column> {
@@ -496,6 +622,7 @@ impl<'a> Cursor<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixtures::{model, rows};
     use super::*;
 
     fn columns(replay: &Replay, table: &str) -> Vec<(String, String, bool)> {
@@ -552,6 +679,66 @@ ALTER TYPE "Role" ADD VALUE 'C';"#,
     }
 
     #[test]
+    fn rollback_sections_are_not_replayed() {
+        for (up, down) in [
+            ("-- +goose Up", "-- +goose Down"),
+            ("-- +goose up", "-- +goose down"),
+            ("-- +migrate Up", "-- +migrate Down notransaction"),
+            ("-- migrate:up", "-- migrate:down transaction:false"),
+            ("--migrate:up", "--migrate:down"),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let mut replay = Replay::default();
+                let first = [up, "CREATE TABLE users (id INT PRIMARY KEY);", down, "-- don't keep it", "DROP TABLE users;", ""];
+                let second = [up, "ALTER TABLE users ADD COLUMN email TEXT;", down, "ALTER TABLE users DROP COLUMN email;"];
+                replay.apply("m/001.sql", &first.join(newline));
+                replay.apply("m/002.sql", &second.join(newline));
+                assert_eq!(
+                    columns(&replay, "users"),
+                    [("id".into(), "INT".into(), false), ("email".into(), "TEXT".into(), true)],
+                    "{down:?} with {newline:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_up_section_after_a_rollback_is_replayed() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/001.sql",
+            "-- migrate:up
+CREATE TABLE a (id INT);
+-- migrate:down
+DROP TABLE a;
+-- migrate:up
+CREATE TABLE b (id INT);
+-- migrate:down
+DROP TABLE b;
+",
+        );
+        assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(replay.tables["b"].line, 6);
+    }
+
+    #[test]
+    fn other_comments_do_not_start_a_rollback() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/001.sql",
+            "-- +goose Up
+-- +goose StatementBegin
+CREATE TABLE a (id INT);
+-- +goose StatementEnd
+-- down
+-- To undo, see the section after migrate:down
+CREATE TABLE b (id INT);
+",
+        );
+        assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
     fn keys_follow_migrations() {
         let mut replay = Replay::default();
         replay.apply(
@@ -576,6 +763,40 @@ CREATE UNIQUE INDEX folded ON users (lower(email));"#,
     }
 
     #[test]
+    fn columns_named_key_are_not_mysql_indexes() {
+        let mut replay = Replay::default();
+        replay.apply(
+            "m/0001.sql",
+            r#"CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE flags (key VARCHAR(255) NOT NULL UNIQUE, index INTEGER);
+CREATE TABLE users (
+    id INT PRIMARY KEY,
+    email VARCHAR(255),
+    name VARCHAR(255),
+    2fa_code CHAR(6),
+    KEY (email),
+    KEY by_code (2fa_code),
+    KEY `by_name` (`name`(10)),
+    INDEX by_both USING BTREE (email, name),
+    INDEX folded ((lower(email)))
+);
+ALTER TABLE users ADD INDEX by_email (email), ADD KEY USING HASH (name), ADD key ENUM('a', 'b');"#,
+        );
+        assert_eq!(
+            columns(&replay, "settings"),
+            [("key".into(), "TEXT".into(), false), ("value".into(), "TEXT".into(), false)]
+        );
+        assert_eq!(replay.tables["settings"].primary, ["key"]);
+        assert_eq!(
+            columns(&replay, "flags"),
+            [("key".into(), "VARCHAR(255)".into(), false), ("index".into(), "INTEGER".into(), true)]
+        );
+        assert_eq!(replay.tables["flags"].unique, [["key"]]);
+        let users: Vec<_> = replay.tables["users"].columns.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(users, ["id", "email", "name", "2fa_code", "key"]);
+    }
+
+    #[test]
     fn recognizes_schema_files() {
         assert!(is_schema_file("apps/api/prisma/migrations/0001_init/migration.sql"));
         assert!(is_schema_file("db/schema.sql"));
@@ -592,6 +813,80 @@ CREATE TABLE "Log" (mood "Mood");"#,
         );
         assert_eq!(replay.enums["Mood"], ["can't", "say'--;'", "ready"]);
         assert_eq!(replay.tables["Log"].line, 2);
+    }
+
+    #[test]
+    fn function_bodies_are_not_replayed() {
+        for (open, close) in [("$$", "$$"), ("$body$", "$body$"), ("$$BEGIN", "$$"), ("$é_1$", "$é_1$"), ("'", "'")] {
+            let mut replay = Replay::default();
+            replay.apply(
+                "m/001.sql",
+                &format!(
+                    "CREATE TABLE users (id INT PRIMARY KEY);
+CREATE OR REPLACE FUNCTION reset() RETURNS void AS {open}
+  -- don't run it now
+  PERFORM $1;
+  DROP TABLE users;
+  CREATE TABLE scratch (id INT);
+{close} LANGUAGE plpgsql;
+CREATE TABLE posts (id INT PRIMARY KEY);"
+                )
+                .replace("don't", if open == "'" { "do not" } else { "don't" }),
+            );
+            assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["posts", "users"], "{open}");
+            assert_eq!(replay.tables["posts"].line, 8, "{open}");
+        }
+    }
+
+    #[test]
+    fn anonymous_blocks_are_replayed() {
+        for block in ["DO $$ BEGIN", "DO $do$BEGIN", "DO LANGUAGE plpgsql $$ BEGIN", "DO LANGUAGE plpgsql $do$ BEGIN"] {
+            let mut replay = Replay::default();
+            let tag = if block.contains("$do$") { "$do$" } else { "$$" };
+            replay.apply(
+                "m/001.sql",
+                &format!(
+                    "CREATE TABLE users (id INT PRIMARY KEY);
+{block}
+  PERFORM 1;
+  CREATE TABLE posts (id INT PRIMARY KEY, user_id INT);
+  ALTER TABLE posts ADD CONSTRAINT author FOREIGN KEY (user_id) REFERENCES users(id);
+EXCEPTION WHEN duplicate_object THEN null;
+END {tag};
+ALTER TABLE posts ADD COLUMN title TEXT;"
+                ),
+            );
+            assert_eq!(replay.tables["posts"].line, 4, "{block}");
+            assert_eq!(replay.tables["posts"].columns.len(), 3, "{block}");
+            assert_eq!(replay.relations, [Relation { from: "posts.user_id".into(), to: "users.id".into(), on_delete: None }], "{block}");
+        }
+    }
+
+    #[test]
+    fn dollar_signs_outside_postgres_bodies_do_not_hide_tables() {
+        for sql in [
+            // The MySQL client ends routines with the delimiter it was given.
+            "DELIMITER $$
+CREATE PROCEDURE p() BEGIN SELECT 1; END
+$$
+CREATE PROCEDURE q() BEGIN SELECT 1; END
+$$
+DELIMITER ;
+CREATE TABLE a (id INT);
+DELIMITER $$
+CREATE PROCEDURE r() BEGIN SELECT 1; END
+$$
+DELIMITER ;
+CREATE TABLE b (id INT);",
+            "CREATE TABLE a (id$x INT, x$$ INT, y$$ INT); SELECT $1, $2; CREATE TABLE b (id INT);",
+            "CREATE TABLE $schema$.a (id INT); CREATE TABLE $schema$.b (id INT);",
+            "CREATE TABLE a (id INT); SELECT $$ ; CREATE TABLE b (id INT);",
+            "CREATE TABLE a (note TEXT DEFAULT '$$'); CREATE TABLE b (note TEXT DEFAULT '$$');",
+        ] {
+            let mut replay = Replay::default();
+            replay.apply("m/001.sql", sql);
+            assert_eq!(replay.tables.keys().collect::<Vec<_>>(), ["a", "b"], "{sql}");
+        }
     }
 
     #[test]
@@ -645,5 +940,41 @@ CREATE TABLE "Post" ("id" INT PRIMARY KEY, "author_id" INT REFERENCES "User"("id
                 },
             ]
         );
+    }
+
+    #[test]
+    fn numbered_migrations_are_replayed_in_numeric_order() {
+        let order = |files: &[&str]| {
+            let files: BTreeMap<String, String> = files.iter().map(|f| (f.to_string(), String::new())).collect();
+            in_migration_order(files.iter()).into_iter().map(|(file, _)| file.clone()).collect::<Vec<_>>()
+        };
+        for expected in [
+            &["m/1_a.up.sql", "m/2_b.up.sql", "m/10_c.up.sql"][..],
+            &["m/0_a.sql", "m/01_b.sql", "m/2_c.sql", "m/010_d.sql"],
+            &["m/V1__a.sql", "m/V1_1__b.sql", "m/V1.2__c.sql", "m/V1_10__d.sql", "m/V2__1st.sql", "m/V10__e.sql", "m/R__view.sql"],
+            &["m/1.sql", "m/1.2.0.sql", "m/1.10.0.sql", "m/2.sql"],
+            // The same version keeps the order of the names.
+            &["m/2_a.down.sql", "m/2_a.up.sql", "m/10_b.down.sql", "m/10_b.up.sql"],
+            // Dates already sort by name, with or without a time.
+            &["m/7_a.sql", "m/20230102120000_b.sql", "m/20230103_c.sql", "m/20230103120000_d.sql"],
+            &["m/V20230103__a.sql", "m/V20230102120000__b.sql", "m/V99999999999999999999999__c.sql"],
+            // Other files and folders keep their place, such as a dump of the final schema.
+            &["a/2_z.sql", "a/10_a.sql", "a/3/1.sql", "a/schema.sql", "b/1_x.sql", "b/view.sql"],
+            &["m/10_a/migration.sql", "m/2_b/migration.sql"],
+        ] {
+            assert_eq!(order(expected), expected);
+        }
+    }
+
+    #[test]
+    fn a_tenth_migration_changes_the_table_of_the_second() {
+        let folder = "src/main/resources/db/migration";
+        let model = model(&[
+            (&format!("{folder}/V1__orders.sql"), "CREATE TABLE orders (id INT PRIMARY KEY);"),
+            (&format!("{folder}/V2__users.sql"), "CREATE TABLE users (id INT PRIMARY KEY, name TEXT);"),
+            (&format!("{folder}/V10__email.sql"), "ALTER TABLE users ADD COLUMN email TEXT;"),
+            (&format!("{folder}/V11__name.sql"), "ALTER TABLE users DROP COLUMN name;"),
+        ]);
+        assert_eq!(rows(&model, "users"), ["id INT", "email TEXT?"]);
     }
 }

@@ -553,7 +553,12 @@ editor. A file that is not in the snapshot yet opens in the editor directly.
 - **Git** defaults to tracked changes from HEAD to the working tree, so
   staged and unstaged edits to the same lines count once. **Staged**
   compares the index alone and **Last commit** compares HEAD with its first
-  parent. A first commit uses an empty tree. **By component** adds up the
+  parent. A first commit uses an empty tree. In **Branch**, choose a local
+  branch to see changes committed on HEAD since the two histories diverged.
+  The comparison excludes staged and unstaged edits and untracked files.
+  Owlr uses local history without fetching or switching branches. If Git
+  cannot find a single merge base, the panel explains why.
+  **By component** adds up the
   changes of each component. Select a deleted text file to read it at the
   comparison base. Untracked files, conflicts and binaries add no lines.
   **Refresh Git** reads local metadata independently of the graph. Changes
@@ -794,16 +799,17 @@ take the colour of the database.
 | --- | --- |
 | Prisma | Models, types, enums and relations. The datasource provider decides between tables and collections. Models split across several files are one schema. |
 | TypeORM | Entities, embedded classes, relations with their join columns and tables, indexes and enums. |
+| Drizzle | PostgreSQL `pgTable` declarations from `drizzle-orm/pg-core` (including aliases), literal table/column names, primary keys, nullability, unique columns and direct `.references()` foreign keys. Dynamic declarations and other SQL dialects are skipped. |
 | Mongoose | `new Schema` and NestJS `@Schema` classes, nested schemas, `ref` and indexes. |
 | SQLAlchemy | Declarative classes and `Table`, with Flask-SQLAlchemy and SQLModel. `secondary` tables are join tables. |
 | Beanie | Documents, embedded Pydantic models, links, indexes and access sites. |
-| SQL | `CREATE TABLE` and `ALTER TABLE` in migrations and schema files. A mapper in the same package replaces them. |
+| SQL | `CREATE TABLE` and `ALTER TABLE` in migrations and schema files. Rollback sections of goose, sql-migrate and dbmate files are skipped. A mapper in the same package replaces them. |
 | Cassandra | CQL tables and types, and cqlengine models. `PK` marks the partition key and `CK` the clustering key. |
 | Redis and Valkey | The key patterns in JavaScript, TypeScript and Python calls. |
 
 The dialect of a SQL or mapper schema comes from the closest evidence, such as a
 driver, a client or a container image. When it stays ambiguous, the database is
-called **SQL schema**. Owlr does not read Django, Sequelize or Drizzle models.
+called **SQL schema**. Owlr does not read Django or Sequelize models, or non-PostgreSQL Drizzle dialects.
 
 Redis and Valkey have no schema, so their board shows the keys the code builds.
 In `session:{userId}`, the braces name what varies and `*` stands for a value
@@ -895,7 +901,17 @@ For synthetic checks, run `cargo test --locked --test architecture --test map`
 from the repository root and `npm test` from `vscode/`. After the extension
 build, `node scripts/bench-map.cjs` measures layout, search and evidence
 indexing in Node. Pass a built CLI path as its first argument to also
-measure an isolated on-disk fixture. These timings exclude SVG painting.
+measure an isolated 10,000-file project. For example, after a debug build,
+run `node scripts/bench-map.cjs ../target/debug/owlr` from `vscode/` (append
+`.exe` on Windows). These timings exclude SVG painting.
+
+The `CLI` row measures a fresh scan, including process startup. Each
+`CLI session` row reports the median of five refreshes. The `case` field
+distinguishes edits to one or twelve existing Dart files (`single-edit`,
+`batch-edit`) from discovering a new file (`add-file`) and its removal
+(`remove-file`). `files` is the resulting file count and `changed` is the
+number of paths sent in one request. Fixture writes and the byte-for-byte
+comparison of each result with a fresh scan are outside the timed refresh.
 
 ## Test from a development checkout
 
@@ -960,11 +976,11 @@ without creating application modules.
 | Source | What it provides |
 | --- | --- |
 | CodeGraph, Graphify and codebase-memory-mcp | Lookups for the AI-Assisted Scan only. Scans never read them. |
-| JavaScript and TypeScript | Relative imports, database clients, TypeORM entities, Mongoose schemas, and Redis or Valkey key patterns. |
+| JavaScript and TypeScript | Relative imports, local `tsconfig.json` / `jsconfig.json` `compilerOptions.paths` aliases (exact and single-wildcard per package; `extends` and out-of-root targets are not followed), database clients, TypeORM entities, Drizzle PostgreSQL tables, Mongoose schemas, and Redis or Valkey key patterns. |
 | Dart and Flutter | Literal imports, exports and parts, local package names, selected declarations, routes and named navigation. |
 | Python and FastAPI | Local imports, class and function declarations, literal routes, database client constructors, Beanie, SQLAlchemy and cqlengine models, and Redis or Valkey key patterns. |
 | `schema.prisma` | Tables, columns, enums and relations. |
-| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. |
+| SQL migrations (`migrations/`, `schema.sql`) | The schema when no mapper declares it, and column renames as evidence for diffs. Numbered files in a folder apply in numeric order. |
 | CQL (`*.cql`) | Cassandra tables, types and keys. |
 | Dependencies and Compose files | Which databases a package uses. |
 | Next.js `app/` and `pages/` | Pages, layouts and the links between them (`href`, `router.push`, `redirect`). |
@@ -1051,7 +1067,8 @@ exact line ranges, even from a directory outside the project.
 Git mixes green, yellow and red
 on components with created, modified and deleted files. Both dim what was not
 touched. Git compares the working tree,
-stage or last commit independently of the selected task. Cleanup lists
+stage, last commit or changes since a local branch's merge base with HEAD
+independently of the selected task. Cleanup lists
 potentially unused files and explains gaps in coverage. None of these
 controls sends project data to an agent.
 

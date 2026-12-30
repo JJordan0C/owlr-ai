@@ -47,3 +47,18 @@ test("verified partial reload preserves surviving markers and replaces only the 
     s.record("file",digest(final),[[1,2]],4,b,{previous,edits});
     assert.deepEqual(new Map(s.lines("file",digest(final))),new Map([[0,a],[3,a],[1,b],[2,b]]));
 });
+
+test("clearAll empties all stored files and allows recording fresh markers afterward", () => {
+    const s = new AttributionStore(), h = digest("one\ntwo\n");
+    assert.equal(s.clearAll(), false);
+    s.record("one.ts", h, [[0, 0]], 2, a);
+    s.record("two.ts", h, [[1, 1]], 2, b);
+    assert.equal(s.saved().length, 2);
+    assert.equal(s.clearAll(), true);
+    assert.deepEqual(s.saved(), []);
+    assert.equal(s.has("one.ts"), false);
+    assert.equal(s.has("two.ts"), false);
+    assert.equal(s.clearAll(), false);
+    s.record("one.ts", h, [[1, 1]], 2, b);
+    assert.deepEqual(s.lines("one.ts", h), [[1, b]]);
+});

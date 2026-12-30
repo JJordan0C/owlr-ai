@@ -68,6 +68,7 @@ interface Session {
     cursor: { above: vscode.TextEditorDecorationType; below: vscode.TextEditorDecorationType };
     paused: boolean;
     clock: Pick<PlaybackClock, "hold">;
+    waiting?: Waiting;
     finish: (showResult: boolean) => void;
 }
 
@@ -82,6 +83,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     private readonly speedButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 12);
     private readonly pauseButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 11);
     private readonly skipButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
+    private readonly queueStatus = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 13);
     private session?: Session;
     /** When the files of a finished turn must all be on screen. */
     private closeAt?: number;
@@ -177,9 +179,27 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
             ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
         await config.update("charactersPerSecond", value, target);
     }
+    refreshQueue() {
+        if (this.session) this.updateQueueStatus();
+    }
+
+    private updateQueueStatus() {
+        const count = this.session?.waiting?.files ?? 0;
+        if (!this.session || count <= 0) {
+            this.queueStatus.hide();
+            return;
+        }
+        const noun = count === 1 ? "edit" : "edits";
+        const verb = count === 1 ? "is" : "are";
+        this.queueStatus.text = `$(list-ordered) ${count} ${noun} waiting`;
+        this.queueStatus.tooltip = `${count} ${noun} ${verb} waiting behind the current replay`;
+        this.queueStatus.accessibilityInformation = { label: this.queueStatus.tooltip };
+        this.queueStatus.show();
+    }
+
     private controls() {
         if (!this.session) {
-            this.speedButton.hide(); this.skipButton.hide(); this.pauseButton.hide(); return;
+            this.speedButton.hide(); this.skipButton.hide(); this.pauseButton.hide(); this.queueStatus.hide(); return;
         }
         this.speedButton.text = `$(dashboard) ${this.speedLabel}`;
         this.pauseButton.text = this.session.paused ? "$(play) Resume" : "$(debug-pause) Pause";
@@ -187,6 +207,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         this.pauseButton.accessibilityInformation = { label: this.session.paused ? "Owlr playback is paused. Activate to resume." : "Owlr playback is playing. Activate to pause." };
         this.skipButton.accessibilityInformation = { label: "Owlr playback. Activate to skip to the result." };
         this.speedButton.show(); this.pauseButton.show(); this.skipButton.show();
+        this.updateQueueStatus();
     }
     private paintCursor() {
         if (!this.session) return;
@@ -269,7 +290,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
             if (frame === "cursor") this.paintCursor();
             if (frame === "text") this.setFrame(editor.document.uri, replay.text);
             if (replay.done) session.finish(true);
-        });
+        }, waiting);
         return end(shown);
     }
 
@@ -294,18 +315,23 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     }
 
     private run(editor: vscode.TextEditor, replay: View, clock: Session["clock"], agent: PlaybackAgent, label: string,
-        valid: () => boolean, frame: (elapsed: number, session: Session) => void) {
+        valid: () => boolean, frame: (elapsed: number, session: Session) => void, waiting?: Waiting) {
         return new Promise<boolean>(resolve => {
             const color = Object.hasOwn(agentColors, agent) ? agentColors[agent] : "#598a70";
             const cursor = { above: agentCursor(label, color, false), below: agentCursor(label, color, true) };
             let last = performance.now();
+            let lastWaiting = waiting?.files ?? 0;
             const timer = setInterval(() => {
                 if (!valid()) { this.cancel(); return; }
                 const now = performance.now(), elapsed = now - last;
                 last = now;
+                if (waiting && waiting.files !== lastWaiting) {
+                    lastWaiting = waiting.files;
+                    this.updateQueueStatus();
+                }
                 if (this.session) frame(elapsed, this.session);
             }, 40);
-            this.session = { editor, replay, cursor, clock, paused: false, finish: showResult => {
+            this.session = { editor, replay, cursor, clock, paused: false, waiting, finish: showResult => {
                 clearInterval(timer);
                 this.session = undefined;
                 cursor.above.dispose();
@@ -329,7 +355,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     cancel() { this.session?.finish(false); }
     dispose() {
         this.cancel();
-        for (const resource of [...this.subscriptions, this.changes, this.selectionMark, this.speedButton, this.pauseButton, this.skipButton]) resource.dispose();
+        for (const resource of [...this.subscriptions, this.changes, this.selectionMark, this.speedButton, this.pauseButton, this.skipButton, this.queueStatus]) resource.dispose();
         this.frames.clear();
     }
 }

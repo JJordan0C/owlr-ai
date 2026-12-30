@@ -1,19 +1,30 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { gitReport, readChanges, deletedSource } = require("../out/map-git");
+const { gitMode, gitReport, readChanges, deletedSource } = require("../out/map-git");
 const { MapExplorer } = require("../out/map-explorer");
 const head = "b".repeat(40), parent = "c".repeat(40), second = "d".repeat(40);
 
-function fixture({ branch = "release", tip = head, parents = [parent, second], prefix = "" } = {}) {
+const target = "a".repeat(40), fork = "e".repeat(40);
+function fixture({ branch = "release", tip = head, parents = [parent, second], prefix = "", bases = [fork], shallow = false } = {}) {
     const calls = [];
+    function missing() { throw Object.assign(Error("No result"), { code: 1 }); }
     async function run(root, ...args) {
         calls.push(args);
         switch (args[0]) {
-            case "rev-parse": return args.includes("--show-prefix") ? prefix + "\n" :
-                args.includes("--is-shallow-repository") ? "false" : "sha1";
+            case "rev-parse":
+                if (args.includes("--verify")) return tip === "(initial)" ? missing() : tip + "\n";
+                if (args.includes("--is-shallow-repository")) return String(shallow) + "\n";
+                return args.includes("--show-prefix") ? prefix + "\n" : "sha1";
+            case "symbolic-ref": return branch === "(detached)" ? missing() : branch + "\n";
+            case "for-each-ref": return [
+                ...(tip === "(initial)" ? [] : ["refs/heads/release\0" + tip]),
+                "refs/heads/topic/base\0" + target, "refs/heads/topic/base-old\0" + second, ""
+            ].join("\n");
+            case "merge-base": return bases.length ? bases.join("\n") + "\n" : missing();
             case "rev-list": return [tip, ...parents].join(" ");
             case "status": return ["# branch.oid " + tip, "# branch.head " + branch,
                 "1 MM N... 1 1 1 a b " + prefix + "lib/x.py", "? " + prefix + "new file",
+                "1 A. N... 1 1 1 a b " + prefix + "staged only", "1 .M N... 1 1 1 a b " + prefix + "unstaged only",
                 "u UU N... 1 1 1 1 x y z " + prefix + "conflict file", ""].join("\0");
             case "diff": return (args.includes("--numstat") ?
                 ["10\t4\tlib/x.py", "1\t2\t", "old/a", "lib/a", "-\t-\tasset", "0\t17\tlib/old", ""] :
@@ -25,6 +36,12 @@ function fixture({ branch = "release", tip = head, parents = [parent, second], p
     return { run, calls };
 }
 
+function reportFor(data, mode) {
+    const explorer = new MapExplorer({ modules: { lib: [] }, files: { "lib/x.py": "lib" }, modulePackages: { lib: "lib" },
+        graphVersion: 1, dependencies: [], routes: [], tables: {}, clientCalls: [], pages: [], enums: {}, findings: [], relations: [] });
+    return gitReport(data, mode, explorer, explorer.scene({}), 0);
+}
+
 test("working tree is compared once to HEAD, untracked, conflicts and binary files are excluded from totals", async () => {
     const mock = fixture({ prefix: "project/" });
     const data = await readChanges("one", "local", mock.run);
@@ -34,9 +51,7 @@ test("working tree is compared once to HEAD, untracked, conflicts and binary fil
     assert.equal(data.changes[2].binary, true);
     assert.equal(data.changes[4].file, "new file");
     assert.equal(data.changes[5].file, "conflict file");
-    const explorer = new MapExplorer({ modules: { lib: [] }, files: { "lib/x.py": "lib" }, modulePackages: { lib: "lib" },
-        graphVersion: 1, dependencies: [], routes: [], tables: {}, clientCalls: [], pages: [], enums: {}, findings: [], relations: [] });
-    const report = gitReport(data, "local", explorer, explorer.scene({}), 0);
+    const report = reportFor(data, "local");
     assert.match(report.summary, /\+11 −23 · 6 files · 1 binary/);
     assert.ok(report.totals.some(c => c.plus === 11 && c.minus === 23));
     assert.deepEqual(report.git, { branch: "release", commit: "bbbbbbbb", plus: 11, minus: 23, binaries: 1 });
@@ -69,6 +84,64 @@ test("staged only, first parent of a merge, detached, initial and unborn branche
     assert.equal((await readChanges("two", "commit", unborn.run)).changes.length, 0);
     await assert.rejects(readChanges("no git", "local", async () => { throw Error("not a repository"); }));
     assert.match(gitReport(undefined, "local", {}, { nodes: [] }, 0).summary, /unavailable/);
+});
+
+test("branch mode lists local branches and never guesses a missing or unselected base", async () => {
+    assert.equal(gitMode("branch"), "branch");
+    for (const mode of ["branch", "branch:topic/bas", "branch:topic/base~1"]) {
+        const mock = fixture();
+        const report = reportFor(await readChanges("one", mode, mock.run), mode);
+        assert.deepEqual(mock.calls.find(a => a[0] === "for-each-ref"),
+            ["for-each-ref", "--format=%(refname)%00%(objectname)", "refs/heads/"]);
+        const labels = ["release", "topic/base", "topic/base-old"];
+        assert.deepEqual(report.branches, labels.map(label => ({ id: "branch:" + label, label })));
+        assert.equal(report.git, undefined);
+        assert.ok(report.summary.trim());
+        assert.equal(report.total, 0);
+        assert.ok(!mock.calls.some(a => a[0] === "merge-base" || a[0] === "diff"));
+    }
+});
+
+test("branch comparison shows only committed changes since the fork, including deleted files under a prefix", async () => {
+    const mode = "branch:topic/base";
+    assert.equal(gitMode(mode), mode);
+    const mock = fixture({ prefix: "project/" });
+    const data = await readChanges("one", mode, mock.run);
+    const report = reportFor(data, mode);
+    assert.equal(data.base, fork);
+    assert.deepEqual(mock.calls.find(a => a[0] === "merge-base"), ["merge-base", "--all", target, head]);
+    // Both the file list and the counts must exclude the index, worktree and changes made only on the base branch.
+    for (const style of ["--name-status", "--numstat"]) {
+        const diff = mock.calls.find(a => a[0] === "diff" && a.includes(style));
+        assert.ok(diff && diff.includes("--relative") && !diff.includes("--cached"));
+        assert.deepEqual(diff.filter(arg => [head, target, fork, parent, second].includes(arg)), [fork, head]);
+    }
+    assert.match(report.summary, /topic\/base/);
+    assert.deepEqual(report.git, { branch: "release", commit: "bbbbbbbb", plus: 11, minus: 23, binaries: 1 });
+    assert.deepEqual(report.rows.map(r => r.file), ["lib/x.py", "lib/a", "asset", "lib/old"]);
+    assert.equal(data.changes[1].from, "old/a");
+    assert.equal(data.changes[2].binary, true);
+    assert.equal(report.rows[3].base, true);
+    assert.equal(await deletedSource("one", data, "lib/old", mock.run), "base contents");
+    assert.equal(mock.calls.at(-1)[2], fork + ":project/lib/old");
+});
+
+test("unborn HEAD, ambiguous bases and missing history never fall back to a local diff", async () => {
+    const mode = "branch:topic/base";
+    async function unavailable(options) {
+        const mock = fixture(options);
+        const report = reportFor(await readChanges("one", mode, mock.run), mode);
+        assert.equal(report.git, undefined);
+        assert.ok(report.summary.trim());
+        assert.equal(report.total, 0);
+        assert.ok(!mock.calls.some(a => a[0] === "diff"));
+        return report.summary;
+    }
+    await unavailable({ tip: "(initial)" });
+    await unavailable({ bases: [fork, parent] });
+    const unrelated = await unavailable({ bases: [] });
+    const shallow = await unavailable({ bases: [], shallow: true });
+    assert.notEqual(shallow, unrelated);
 });
 
 test("a component counts each kind of change once per file, also for files the snapshot lost", () => {

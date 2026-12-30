@@ -2,6 +2,76 @@
 
 ## Unreleased
 
+## 0.1.35 - 2026-12-29
+
+### Added
+
+- In Project Map's **Git** view, choose **Branch** to compare committed
+  changes on HEAD with a local branch. The comparison starts at their
+  common ancestor and excludes staged and unstaged edits.
+
+### Fixed
+
+- When `owlr run` uses the editor terminal, pausing a reader such as a pager
+  no longer cuts off the command's output or loses its exit code. The
+  listener buffers up to 64 MiB per reader.
+- `owlr read` now shows `�` for invalid UTF-8 bytes and continues reading
+  the file with the original line numbers.
+- Project Map skips rollback sections in goose, sql-migrate and dbmate
+  migrations, so tables and columns created by the migration stay visible.
+- Project Map ignores SQL inside PostgreSQL function and procedure bodies
+  when reconstructing the schema from migrations.
+- Project Map applies numbered SQL migrations in the same folder in
+  numeric order, so `V10` follows `V2`.
+
+Platform packages include Owlr CLI 0.1.13. If you use the universal VSIX,
+update your separately installed CLI to 0.1.13 for the terminal, file reading
+and SQL migration fixes.
+
+## 0.1.34 - 2026-12-28
+
+### Added
+
+- Run **Owlr AI: Show AI Blame for Current Line** to read the agent, change
+  group and edit time for the line under the cursor. The command also explains
+  when markers are hidden, filtered, out of date or missing.
+- Right-click a group in **Last AI Changes** and choose **Copy Relative Paths**
+  to copy one path per visible file. Paths include the folder name when
+  several workspace folders are open.
+- In **Browse Change Groups**, search by file name or workspace path to find
+  files in collapsed groups. Each result shows which group changed the file.
+
+### Fixed
+
+- Project Map keeps SQL columns named `key` or `index`, such as
+  `key TEXT PRIMARY KEY`. It no longer lists indexes added with
+  `ALTER TABLE … ADD INDEX` or `ADD KEY` as columns.
+
+Platform packages include Owlr CLI 0.1.12. If you use the universal VSIX,
+update your separately installed CLI to 0.1.12 for the Project Map fix.
+
+## 0.1.33 - 2026-12-23
+
+### Added
+
+- Run **Owlr AI: Clear AI Blame Markers** to remove saved gutter markers
+  for the current workspace after confirmation. Your files, Git history,
+  **Last AI Changes**, other workspaces and AI Blame preferences stay intact.
+- The VS Code status bar shows how many edits are waiting behind the
+  current replay, even when playback is paused.
+- Run `owlr status --json` to check watch settings, editor connections and
+  agent setup from a script. The report distinguishes failed checks from
+  disconnected editors and omits private paths and credentials.
+- Project Map shows PostgreSQL tables declared with Drizzle ORM's
+  `pgTable` in the Data view, including columns, primary keys and direct
+  foreign keys.
+- Project Map follows local TypeScript and JavaScript imports that use
+  exact or single-wildcard path aliases in `tsconfig.json` or `jsconfig.json`.
+
+Platform packages include Owlr CLI 0.1.11. If you use the universal extension,
+update your separately installed CLI to 0.1.11 for `owlr status --json` and the
+new Project Map features.
+
 ## 0.1.32 - 2026-12-22
 
 ### Added

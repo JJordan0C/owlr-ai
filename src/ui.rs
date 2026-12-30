@@ -21,7 +21,7 @@ const GROUPS: &[(&str, &[Command])] = &[
             Command(
                 "status",
                 "Check agent setup and the current workspace",
-                "status",
+                "status [--json]",
             ),
             Command(
                 "agents",

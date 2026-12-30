@@ -22,6 +22,8 @@ exports.run = async () => {
     const file = vscode.Uri.joinPath(vscode.workspace.workspaceFolders[0].uri, "blame.txt");
     const rows = () => state.get("aiBlame.v1")?.[0]?.[1]?.lines;
     const fileTabs = () => vscode.window.tabGroups.all.flatMap(group => group.tabs).filter(tab => tab.input instanceof vscode.TabInputText && tab.input.uri.toString() === file.toString());
+    const originalWarning = vscode.window.showWarningMessage;
+    const originalQuickPick = vscode.window.showQuickPick;
     try {
         const { createAttribution } = require(path.join(process.env.OWLR_EXTENSION, "out/attribution-editor"));
         const record = createAttribution(context);
@@ -58,12 +60,67 @@ exports.run = async () => {
         await waitFor(() => rows()?.length === 2, "could not save two markers");
         assert.equal(await reopenedEditor.edit(edit => edit.replace(replaced.lineAt(1).range, "manually changed")), true);
         await waitFor(() => rows()?.length === 1 && rows()[0][0] === 3, "manual rewrite did not clear only the touched marker");
-        log("PASS real VS Code: shift on editor edit, unchanged reopen, external rewrite clears, manual rewrite only clears touched marker");
+        assert.equal(await replaced.save(), true);
+
+        // Show the real picker for a marked and a rewritten line, then dismiss it as Escape does.
+        for (const [line, label] of [[3, "Agent: Codex"], [1, "No AI Blame marker on this line"]]) {
+            const selection = new vscode.Selection(line, 0, line, 1);
+            reopenedEditor.selection = selection;
+            const before = { text: replaced.getText(), version: replaced.version };
+            let items, closed = false;
+            vscode.window.showQuickPick = (rows, ...rest) => { items = rows; return originalQuickPick.call(vscode.window, rows, ...rest); };
+            const command = vscode.commands.executeCommand("owlr.showLineAttribution").then(() => { closed = true; });
+            await waitFor(() => items, "the current line picker did not open");
+            await new Promise(resolve => setTimeout(resolve, 300));
+            assert.equal(closed, false, "the picker closed before it was dismissed");
+            assert.equal(items[0].label, label);
+            await vscode.commands.executeCommand("workbench.action.closeQuickOpen");
+            await waitFor(() => closed, "dismissing the picker did not finish the command");
+            await command;
+            assert.equal(vscode.window.activeTextEditor, reopenedEditor, "the picker changed the active editor");
+            assert.ok(reopenedEditor.selection.isEqual(selection), "the picker changed the selection");
+            assert.deepEqual({ text: replaced.getText(), version: replaced.version }, before, "the picker changed the document");
+        }
+
+        // Open a second split of the same file and verify cancel, confirm, immediate reload and a subsequent edit.
+        await vscode.window.showTextDocument(replaced, { viewColumn: vscode.ViewColumn.Beside, preview: false });
+        assert.ok(vscode.window.visibleTextEditors.length >= 2, "expected two open splits for the clear test");
+        let warningPrompt;
+        vscode.window.showWarningMessage = async (message, options, ...items) => {
+            warningPrompt = { message, options, items };
+            return undefined;
+        };
+        await vscode.commands.executeCommand("owlr.clearAttribution");
+        assert.equal(warningPrompt?.options?.modal, true, "clear confirmation was not modal");
+        assert.match(warningPrompt?.options?.detail ?? "", /current workspace/i);
+        assert.equal(rows()?.length, 1, "cancelling clear did not preserve markers");
+
+        // Schedule a fresh save and immediately confirm clear before the 300ms timer fires.
+        recordAgain(replaced, [[2,2]], { agent: "Gemini", title: "Pending save", time: 124 });
+        vscode.window.showWarningMessage = async (_message, _options, ...items) => items[0];
+        await vscode.commands.executeCommand("owlr.clearAttribution");
+        assert.deepEqual(state.get("aiBlame.v1"), [], "confirmed clear did not empty persisted markers");
+        assert.equal(state.get("aiBlame.enabled"), true, "clear altered aiBlame.enabled preference");
+        // Wait past the debounced save timer to prove the scheduled save did not restore old markers.
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.deepEqual(state.get("aiBlame.v1"), [], "scheduled save restored markers after clear");
+
+        // Immediate reload: recreate the controller and confirm markers remain cleared while new edits work.
+        subscriptions.splice(0).forEach(item => item.dispose());
+        const recordAfterReload = factory(context);
+        assert.deepEqual(state.get("aiBlame.v1"), [], "reloading after clear restored markers");
+        recordAfterReload(replaced, [[0,0]], { agent: "Claude Code", title: "Fresh edit", time: 125 });
+        await waitFor(() => rows()?.length === 1 && rows()[0][0] === 0 && rows()[0][1].agent === "Claude Code",
+            "new verified edit after clear did not record fresh markers");
+
+        log("PASS real VS Code: shift on editor edit, unchanged reopen, external rewrite clears, manual rewrite only clears touched marker, current line picker, clear cancel/confirm/reload/subsequent edit");
         log("done");
     } catch (error) {
         log(error.stack ?? String(error));
         throw error;
     } finally {
+        vscode.window.showWarningMessage = originalWarning;
+        vscode.window.showQuickPick = originalQuickPick;
         subscriptions.forEach(item => item.dispose());
     }
 };

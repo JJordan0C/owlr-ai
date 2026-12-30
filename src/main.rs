@@ -46,6 +46,9 @@ fn main() -> ExitCode {
                 setup::Mode::Inspect,
             );
         }
+        ["status", "--json"] => {
+            return setup::report_json();
+        }
         [
             "watch",
             target @ ("terminal" | "vscode"),

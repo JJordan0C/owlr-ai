@@ -106,7 +106,9 @@ To release a new version, open a release PR that updates the extension version
 in `vscode/package.json` and its npm lockfile. Check the merged PRs since
 the previous release for missing notes. Move the unreleased notes under a heading such as
 `## 0.1.20 - 2026-12-09` using the new version and release date. Leave an empty
-`## Unreleased` above it for the next cycle. After the PR merges, tag the
+`## Unreleased` above it for the next cycle. Check the result with
+`node vscode/scripts/check-changelog.cjs`, which the publish workflow also runs
+for version tags before it builds the packages. After the PR merges, tag the
 merged commit on `main` and push the matching version tag (for example,
 `v0.1.20`). The **Publish Owlr AI** GitHub Actions workflow runs the Rust and
 extension tests on Linux, Windows x64, Apple Silicon and Intel Macs. Separate release jobs

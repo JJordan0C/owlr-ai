@@ -126,6 +126,31 @@ fn editor_hook_finds_the_listener_from_a_subdirectory() {
     assert_eq!(result.status.code(), Some(7));
     assert_eq!(result.stdout, b"one\ntwo\n");
 
+    // A reader that pauses, such as a pager, keeps its output and exit code
+    // and doesn't hold up other commands.
+    let paused = launch("codex");
+    line.clear();
+    events.read_line(&mut line).unwrap();
+    let job: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
+    let chunk = "x".repeat(64 * 1024);
+    let mut parts = vec![json!({"started": true})];
+    parts.resize(257, json!({"output": chunk})); // More than the socket and pipe hold.
+    parts.push(json!({"exit": 0}));
+    for mut part in parts {
+        part["terminal"] = job["request"].clone();
+        writeln!(pipe, "{part}").unwrap();
+    }
+    let other = launch("claude-code");
+    line.clear();
+    events.read_line(&mut line).unwrap();
+    let job: Value = serde_json::from_str(line.strip_prefix("TERM ").unwrap()).unwrap();
+    writeln!(pipe, "{}", json!({"terminal":job["request"],"exit":3})).unwrap();
+    assert_eq!(other.wait_with_output().unwrap().status.code(), Some(3));
+    let result = paused.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&result.stderr), "");
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(result.stdout.len(), 256 * chunk.len());
+
     let payload = json!({
         "hook_event_name": "PostToolUse", "tool_name": "apply_patch",
         "session_id": "test", "tool_use_id": "one", "cwd": nested,

@@ -291,7 +291,10 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     let generation = 0;
     let lastTyped = 0;
     let disposed = false;
-    const queue = new ReplayQueue<{ uri: string; line: number; snapshot?: Snapshot }>(e => log.warn(String(e)));
+    const queue = new ReplayQueue<{ uri: string; line: number; snapshot?: Snapshot }>(
+        e => log.warn(String(e)),
+        () => playback.refreshQueue()
+    );
     const recentClaude = new WeakMap<vscode.TextDocument, { version: number; ranges: string; at: number }>();
     // The status changes on events and when activity ages out. One timer, armed
     // only while something can still expire: an idle editor runs no code.

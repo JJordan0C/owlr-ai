@@ -12,8 +12,9 @@ export function createAttribution(context: vscode.ExtensionContext) {
     const store = new AttributionStore(state.get(STORE));
     // Hold a single hidden predecessor for an open document. Never restore it
     // merely because the file content happens to change again.
-    const pending = new WeakMap<vscode.TextDocument, { previous: Entry; next: string }>();
+    let pending = new WeakMap<vscode.TextDocument, { previous: Entry; next: string }>();
     const hashes = new WeakMap<vscode.TextDocument, string>();
+    let generation = 0;
     let enabled = state.get("aiBlame.enabled", false);
     const savedAgents = state.get<Agent[]>("aiBlame.agents");
     const known = new Set<Agent>([...KNOWN, ...(savedAgents ?? []), ...store.saved().flatMap(([, entry]) => entry.lines.map(([, by]) => by.agent))]);
@@ -58,16 +59,35 @@ export function createAttribution(context: vscode.ExtensionContext) {
         }
         return hash;
     };
+    const verifiedLines = (doc: vscode.TextDocument) => store.lines(key(doc), hashes.get(doc) ?? observe(doc));
+    const visible = (by: Attribution) => !agents || agents.has(by.agent);
+    const formatTime = (by: Attribution) => new Date(by.time).toLocaleString();
+    const describeLine = (editor?: vscode.TextEditor): vscode.QuickPickItem[] => {
+        if (!editor) return [{ label: "No active editor", detail: "Open a file and place the cursor on a line first." }];
+        const file = editor.document;
+        if (!eligible(file)) return [{ label: "AI Blame is not available here", detail: "It covers files on disk inside an open workspace folder." }];
+        if (!enabled) return [{ label: "AI Blame markers are hidden", detail: "Run Owlr AI: Toggle AI Blame to show them." }];
+        const lines = verifiedLines(file);
+        // An edit in the editor drops the predecessor, so one still held here
+        // means the current content replaced the version its markers describe.
+        if (!lines && pending.has(file)) {
+            return [{ label: "AI Blame markers are out of date", detail: "The file changed and its saved markers no longer match the content." }];
+        }
+        const by = lines?.find(([line]) => line === editor.selection.active.line)?.[1];
+        if (!by) return [{ label: "No AI Blame marker on this line", detail: "Owlr has no verified agent edit for its current content." }];
+        if (!visible(by)) return [{ label: "Marker hidden by the agent filter", detail: "Run Owlr AI: Filter AI Blame Agents to change which agents are shown." }];
+        return [{ label: "Agent: " + by.agent }, { label: "Group: " + by.title }, { label: "Time: " + formatTime(by) }];
+    };
     const repaint = (doc?: vscode.TextDocument) => {
         for (const editor of vscode.window.visibleTextEditors) {
             if (doc && editor.document !== doc) continue;
             const file = editor.document;
-            const lines = enabled ? store.lines(key(file), hashes.get(file) ?? observe(file)) : undefined;
+            const lines = enabled ? verifiedLines(file) : undefined;
             const decorations: vscode.DecorationOptions[][] = styles.map(() => []);
             for (const [line, by] of lines ?? []) {
-                if (line >= file.lineCount || (agents && !agents.has(by.agent))) continue;
+                if (line >= file.lineCount || !visible(by)) continue;
                 const hover = new vscode.MarkdownString();
-                hover.appendText(by.agent + " · " + by.title + " · " + new Date(by.time).toLocaleString());
+                hover.appendText(by.agent + " · " + by.title + " · " + formatTime(by));
                 decorations[styleIndex(by.agent)].push({ range: file.lineAt(line).range, hoverMessage: hover });
             }
             styles.forEach((style, i) => editor.setDecorations(style, decorations[i]));
@@ -80,6 +100,13 @@ export function createAttribution(context: vscode.ExtensionContext) {
             await state.update("aiBlame.enabled", enabled);
             repaint();
             void vscode.window.setStatusBarMessage("Owlr AI Blame " + (enabled ? "enabled" : "hidden"), 2500);
+        }),
+        vscode.commands.registerCommand("owlr.showLineAttribution", async () => {
+            const editor = vscode.window.activeTextEditor;
+            await vscode.window.showQuickPick(describeLine(editor), {
+                title: "Owlr AI Blame" + (editor ? ": Line " + (editor.selection.active.line + 1) : ""),
+                placeHolder: "Press Escape to return to the editor"
+            });
         }),
         vscode.commands.registerCommand("owlr.filterAttribution", () => new Promise<void>((resolve, reject) => {
             type Row = vscode.QuickPickItem & { agent?: Agent };
@@ -107,6 +134,24 @@ export function createAttribution(context: vscode.ExtensionContext) {
             picker.onDidHide(() => { picker.dispose(); if (!accepted) resolve(); });
             picker.show();
         })),
+        vscode.commands.registerCommand("owlr.clearAttribution", async () => {
+            const clear = "Clear Markers";
+            const choice = await vscode.window.showWarningMessage(
+                "Clear stored AI Blame markers for this workspace?",
+                {
+                    modal: true,
+                    detail: "Removes saved AI Blame gutter markers for the current workspace only. Files, Git history, Last AI Changes, other workspaces, and AI Blame display preferences stay intact."
+                },
+                clear
+            );
+            if (choice !== clear || disposed) return;
+            generation++;
+            pending = new WeakMap();
+            store.clearAll();
+            repaint();
+            await saveNow();
+            void vscode.window.setStatusBarMessage("Owlr AI Blame markers cleared for this workspace", 2500);
+        }),
         vscode.workspace.onDidOpenTextDocument(observe),
         vscode.window.onDidChangeVisibleTextEditors(() => repaint()),
         vscode.workspace.onDidChangeTextDocument(({ document, contentChanges }) => {
@@ -117,9 +162,10 @@ export function createAttribution(context: vscode.ExtensionContext) {
             const oldHash = hashes.get(document);
             const hash = digest(document.getText());
             const version = document.version;
+            const gen = generation;
             hashes.set(document, hash);
             const update = (dirty: boolean) => {
-                if (disposed || hashes.get(document) !== hash || document.version !== version || document.isClosed) return;
+                if (disposed || gen !== generation || hashes.get(document) !== hash || document.version !== version || document.isClosed) return;
                 if (oldHash && dirty) {
                     store.change(uri, oldHash, hash, contentChanges, document.lineCount);
                 } else if (!store.lines(uri, hash)) {
@@ -142,6 +188,7 @@ export function createAttribution(context: vscode.ExtensionContext) {
                     pending.set(document, { previous, next: hash });
                 }
                 setTimeout(() => {
+                    if (gen !== generation) return;
                     if (document.isDirty) pending.delete(document);
                     update(document.isDirty);
                 }, 40);

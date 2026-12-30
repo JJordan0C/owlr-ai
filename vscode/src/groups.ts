@@ -29,6 +29,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
     readonly onDidChangeHistory = this.history.event;
     private readonly groups: Group[];
     private roots: string[] = [];
+    private readonly openedFolders = new Map<string, string>();
     private visible: Group[] = [];
     /** Agents whose groups the tree and the picker list. Empty lists every group. */
     private agents: Agent[];
@@ -55,6 +56,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
                 const title = await vscode.window.showInputBox({ title: "Group name", value: group.title });
                 if (title?.trim()) { group.title = title.trim(); group.custom = true; await this.save(); }
             }),
+            vscode.commands.registerCommand("owlr.copyGroupPaths", (group?: Group) => this.copyPaths(group)),
             vscode.commands.registerCommand("owlr.collectTabs", () => this.collect()),
             vscode.commands.registerCommand("owlr.refreshGroups", () => this.refresh()),
             vscode.workspace.onDidChangeWorkspaceFolders(() => this.updateFolders()),
@@ -74,6 +76,7 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         void Promise.all(roots.map(root => realpath(root).catch(() => root))).then(paths => {
             if (this.roots !== roots || paths.every((p, i) => p === roots[i])) return;
             this.roots = [...roots, ...paths];
+            paths.forEach((p, i) => this.openedFolders.set(p, roots[i]));
             this.updateVisible();
         });
     }
@@ -240,6 +243,19 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         return group.files.filter(file => this.inProject(file)
             && !(group.agent && this.hidden?.(group.id, group.agent, vscode.Uri.parse(file.uri).fsPath)));
     }
+    private openedPath(entry: Entry) {
+        const uri = vscode.Uri.parse(entry.uri), file = uri.fsPath;
+        const opened = vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath;
+        if (opened) return path.join(opened, path.relative(opened, file));
+        const root = this.roots.find(root => isInside(root, file))!;
+        return path.join(this.openedFolders.get(root) ?? root, path.relative(root, file));
+    }
+    private async copyPaths(group?: Group) {
+        if (!group || !this.groups.includes(group)) return;
+        const files = new Set(this.visibleFiles(group).map(file => this.openedPath(file)));
+        if (!files.size) return;
+        await vscode.env.clipboard.writeText([...files].map(file => vscode.workspace.asRelativePath(file)).join("\n"));
+    }
     getChildren(node?: Node): Node[] {
         if (!node) return this.listed();
         if ("files" in node) {
@@ -265,10 +281,11 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         type Row = vscode.QuickPickItem & { node?: Node };
         const picker = vscode.window.createQuickPick<Row>();
         const expanded = new Set<string>();
+        let query = "";
         const render = () => {
             const groups = this.listed(), agents = this.agents.join(", ");
             picker.title = agents ? "Owlr AI · " + agents : "Owlr AI";
-            picker.placeholder = groups.length ? "Expand a group or open a file"
+            picker.placeholder = groups.length ? "Expand a group or search by title or file name"
                 : agents ? "No changes from " + agents : "No changes recorded yet";
             if (!groups.length && agents) {
                 picker.items = [{ label: "$(clear-all) Show all agents", alwaysShow: true }];
@@ -276,26 +293,39 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
             }
             picker.items = groups.flatMap(group => {
                 const open = expanded.has(group.id);
+                const files = !query && !open ? [] : this.visibleFiles(group)
+                    .map(file => ({ file, name: vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)) }))
+                    .filter(({ name }) => searchable(name).includes(query));
+                // VS Code matches titles, and sorts the results: each file found names its group.
+                const found = !!query && files.length > 0;
                 const rows: Row[] = [{
                     label: (open ? "$(chevron-down) " : "$(chevron-right) ") + this.label(group),
-                    description: this.describe(group), node: group
+                    description: this.describe(group), node: group, alwaysShow: found
                 }];
-                if (open) for (const file of this.visibleFiles(group)) rows.push({
-                    label: "    $(file) " + vscode.workspace.asRelativePath(vscode.Uri.parse(file.uri)), node: file
+                for (const { file, name } of files) rows.push({
+                    label: "    $(file) " + name, description: found ? this.label(group) : undefined,
+                    node: file, alwaysShow: found
                 });
                 return rows;
             });
         };
+        picker.onDidChangeValue(value => {
+            const next = searchable(value.trim());
+            // Clearing the value below also reports a change, after its rows are already active.
+            if (next === query) return;
+            query = next;
+            render();
+        });
         const refresh = this.onDidChangeTreeData(render);
         picker.onDidAccept(() => {
             const row = picker.selectedItems[0];
             if (!row) return;
             const node = row.node;
-            if (!node) { picker.value = ""; void this.filter([]); return; }
+            if (!node) { picker.value = query = ""; void this.filter([]); return; }
             if ("files" in node) {
                 if (expanded.has(node.id)) expanded.delete(node.id);
                 else expanded.add(node.id);
-                picker.value = "";
+                picker.value = query = "";
                 render();
                 picker.activeItems = picker.items.filter(row => row.node === node);
             } else if ("uri" in node) {
@@ -359,6 +389,11 @@ export class Groups implements vscode.TreeDataProvider<Node>, vscode.Disposable 
         if (await vscode.window.showInformationMessage(`The agent filter hides "${title.trim()}".`, show) === show) await this.filter([]);
     }
     dispose() { this.subscriptions.forEach(s => s.dispose()); }
+}
+
+/** Windows paths can be typed, and are shown outside the open folders, with backslashes. */
+function searchable(text: string) {
+    return text.toLowerCase().replaceAll("\\", "/");
 }
 
 /** A high-severity finding appeared, such as a page that queries the database. */

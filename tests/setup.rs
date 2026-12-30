@@ -933,3 +933,85 @@ fn status_reports_gemini_hooks_that_need_review_or_setup() {
     assert!(section.contains("Setup needed") && section.contains("2/3 active"));
     assert_eq!(fs::read_to_string(&file).unwrap(), settings.to_string());
 }
+
+#[test]
+fn status_json_reports_watch_editors_agents_is_read_only_and_sanitized() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Disable terminal watch in the isolated home.
+    let off = owlr(root, &["watch", "terminal", "off"]);
+    assert!(off.status.success());
+
+    let output = owlr(root, &["status", "--json"]);
+    assert!(output.status.success());
+    let raw = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        !raw.contains(&root.display().to_string()),
+        "status --json must not leak absolute paths: {raw}"
+    );
+    let doc: Value = serde_json::from_str(&raw).expect("valid single JSON document");
+    assert_eq!(doc["version"], 1);
+    assert_eq!(doc["watch"]["terminal"]["state"], "ok");
+    assert_eq!(doc["watch"]["terminal"]["enabled"], false);
+    assert_eq!(doc["watch"]["vscode"]["state"], "ok");
+    assert_eq!(doc["watch"]["vscode"]["enabled"], true);
+    assert_eq!(doc["editors"]["vscode"]["state"], "ok");
+    assert_eq!(doc["editors"]["vscode"]["connected"], false);
+    assert_eq!(doc["agents"]["claude-code"]["hooks"]["configured"], false);
+    assert_eq!(doc["agents"]["codex"]["hooks"]["configured"], false);
+    assert_eq!(doc["agents"]["gemini"]["settings"]["exists"], false);
+    assert_eq!(doc["agents"]["antigravity"]["hooks"]["configured"], false);
+
+    // Must remain read-only: no agent config directories created.
+    assert!(!root.join("claude").exists());
+    assert!(!root.join("codex").exists());
+    assert!(!root.join(".gemini").exists());
+
+    // Corrupt a settings file and verify error is distinct from negative result and exits non-zero.
+    fs::create_dir_all(root.join("claude")).unwrap();
+    fs::write(root.join("claude/settings.json"), "{invalid json").unwrap();
+    let err_out = owlr(root, &["status", "--json"]);
+    assert!(!err_out.status.success());
+    let err_raw = String::from_utf8(err_out.stdout).unwrap();
+    assert!(!err_raw.contains(&root.display().to_string()));
+    let err_doc: Value = serde_json::from_str(&err_raw).expect("valid JSON on inspection error");
+    assert_eq!(err_doc["agents"]["claude-code"]["hooks"]["state"], "error");
+    assert!(err_doc["agents"]["claude-code"]["hooks"]["configured"].is_null());
+}
+
+#[test]
+fn status_json_distinguishes_missing_and_malformed_editor_listener() {
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Missing listener file is a normal disconnected state with exit code 0.
+    let ok_out = owlr(root, &["status", "--json"]);
+    assert!(ok_out.status.success());
+    let ok_doc: Value = serde_json::from_slice(&ok_out.stdout).expect("valid JSON");
+    assert_eq!(ok_doc["editors"]["vscode"]["state"], "ok");
+    assert_eq!(ok_doc["editors"]["vscode"]["connected"], false);
+    assert_eq!(ok_doc["editors"]["antigravity"]["state"], "ok");
+    assert_eq!(ok_doc["editors"]["antigravity"]["connected"], false);
+
+    // Malformed listener file reports state=error, connected=null, and exits non-zero.
+    let canonical = root.canonicalize().unwrap();
+    let hash = format!(
+        "{:x}.json",
+        Sha256::digest(canonical.as_os_str().as_encoded_bytes())
+    );
+    let listeners = root.join(".owlr/listeners");
+    fs::create_dir_all(&listeners).unwrap();
+    fs::write(listeners.join(&hash), "{not valid json").unwrap();
+
+    let err_out = owlr(root, &["status", "--json"]);
+    assert!(!err_out.status.success());
+    let err_doc: Value = serde_json::from_slice(&err_out.stdout).expect("valid JSON");
+    assert_eq!(err_doc["editors"]["vscode"]["state"], "error");
+    assert!(err_doc["editors"]["vscode"]["connected"].is_null());
+    // Antigravity listener is still simply absent, so it remains ok/false.
+    assert_eq!(err_doc["editors"]["antigravity"]["state"], "ok");
+    assert_eq!(err_doc["editors"]["antigravity"]["connected"], false);
+}

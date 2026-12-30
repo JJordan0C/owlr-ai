@@ -61,6 +61,11 @@ export class AttributionStore {
     entry(file: string) { return this.files.get(file); }
     has(file: string) { return this.files.has(file); }
     clear(file: string) { return this.files.delete(file); }
+    clearAll() {
+        const had = this.files.size > 0;
+        this.files.clear();
+        return had;
+    }
     private put(file: string, hash: string, lines: Line[]) {
         this.files.delete(file);
         if (lines.length) this.files.set(file, { digest: hash, lines: lines.slice(-MAX_LINES) });
