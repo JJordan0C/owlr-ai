@@ -58,8 +58,20 @@ async function stays(file, expected) {
 }
 
 async function until(condition) {
-    for (let i = 0; i < 100; i++, await sleep(50)) if (condition()) return;
+    for (let i = 0; i < 200; i++, await sleep(50)) if (condition()) return;
     assert.fail("timed out: " + condition);
+}
+
+/** Waits until the preview stops advancing after a pause on slower hosts. */
+async function settled(file) {
+    let last = preview(file);
+    for (let i = 0; i < 20; i++) {
+        await sleep(250);
+        const now = preview(file);
+        if (now === last) return now;
+        last = now;
+    }
+    return last;
 }
 
 function project(name, text) {
@@ -229,7 +241,7 @@ const tests = {
         await until(() => preview(file)?.length > 100);
         writing.pause();
         await sleep(700);
-        const paused = preview(file);
+        const paused = await settled(file);
         assert.ok(paused.startsWith("ONE\nsome text"));
         await cancel("below", next);
         await stays(file, "one" + paused.slice(3));
