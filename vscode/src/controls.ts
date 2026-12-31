@@ -16,6 +16,7 @@ type Choice = vscode.QuickPickItem & { target?: FollowTarget };
 type State = {
     connected: number; folders: number; editor: boolean; current: FollowTarget; name: string;
     starting: boolean; defaultTarget: FollowTarget; inherited: boolean; speed: string;
+    reducedMotion?: boolean;
 };
 
 const showControls = "owlr.showControls";
@@ -240,8 +241,8 @@ export class Controls {
         this.discoveryFailed = !agents;
         this.notify();
         this.send();
-        // Live writing only shows in Auto, for someone who follows an agent.
-        if (agents?.has("claude-code") && this.state?.speed === "Auto" && this.state.current !== "off") {
+        // Live writing only shows in Auto, for someone who follows an agent with standard replay.
+        if (agents?.has("claude-code") && this.state?.speed === "Auto" && this.state.current !== "off" && !this.state.reducedMotion) {
             void this.offerLive?.().then(enabled => enabled ? this.refreshPanel() : undefined);
         }
         if (check) await this.checkHooks();
@@ -296,6 +297,14 @@ export class Controls {
                 this.send();
                 if (action === "editor") return await this.setEditorWatch(enabled);
                 return await this.terminalWatch.set(resolveCli(this.context.extensionPath), enabled);
+            }
+            if (action === "reduced-motion") {
+                if (typeof enabled !== "boolean") return;
+                this.send();
+                const config = vscode.workspace.getConfiguration("owlr");
+                const target = config.inspect?.("reducedMotion")?.workspaceValue !== undefined
+                    ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+                return await config.update("reducedMotion", enabled, target);
             }
             const command = actions.get(action);
             if (!command || (action === "install" && !this.cliStatus()?.action)) return;
@@ -359,7 +368,7 @@ export class Controls {
         void this.view.webview.postMessage({
             version: this.version, extensionBuild, cli: this.cliStatus(), connection: connection(s), connected: !!s.connected,
             listener: changed ? live : undefined,
-            editor: s.editor, terminal: this.terminal, speed: s.speed, discoveryFailed: this.discoveryFailed,
+            editor: s.editor, terminal: this.terminal, reducedMotion: !!s.reducedMotion, speed: s.speed, discoveryFailed: this.discoveryFailed,
             checkingAgents: !this.agents && !this.discoveryFailed,
             hooks: Object.fromEntries(providers.filter(id => this.agents?.has(id))
                 .map(id => [id, this.hooks.get(id) ?? { label: "Checking…" }])),
@@ -529,6 +538,7 @@ ${providers.map(id => `<div class="agent" data-hooks="${id}" hidden>
 <div class="setting"><label for="default">Default agent</label><select id="default" disabled></select></div>
 <div class="setting"><span id="editor-label">Show live edits</span><button role="switch" aria-checked="false" aria-labelledby="editor-label" id="editor" data-action="editor" disabled></button></div>
 <div class="setting"><span id="terminal-label">Show terminal commands</span><button role="switch" aria-checked="false" aria-labelledby="terminal-label" id="terminal" data-action="terminal" disabled></button></div>
+<div class="setting"><span id="reduced-motion-label">Reduced motion</span><button role="switch" aria-checked="false" aria-labelledby="reduced-motion-label" id="reduced-motion" data-action="reduced-motion" disabled></button></div>
 <button class="link" data-action="settings">Open VS Code settings<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></button>
 </section>
 <section aria-labelledby="versions-title" id="versions">

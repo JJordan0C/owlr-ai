@@ -424,6 +424,131 @@ const tests = {
             await codex(patch(name, file, diff), ended(name, "failed"));
             await shows(file, undefined);
         }
+    },
+    async "Claude: reduced motion opens confirmed multi-file edits directly, suppresses previews, respects typing and keeps history and blame"() {
+        const first = project("rm-a.txt", "alpha\nbeta\n");
+        const second = project("rm-b.txt", "one\ntwo\n");
+        const cancelled = project("rm-cancelled.txt", "stay\n");
+        const notes = project("rm-notes.txt", "my note\n");
+        const dirty = project("rm-dirty.txt", "disk\n");
+        const openFiles = () => vscode.window.tabGroups.all.flatMap(g => g.tabs)
+            .filter(t => t.input?.uri?.scheme === "file").map(t => t.input.uri.fsPath);
+        const anyPlayback = () => vscode.window.tabGroups.all.flatMap(g => g.tabs)
+            .some(t => t.input?.uri?.scheme === "owlr-playback");
+        const originalQuickPick = vscode.window.showQuickPick;
+
+        await setting("charactersPerSecond", 40);
+        await setting("reducedMotion", true);
+        await vscode.commands.executeCommand("owlr.toggleAttribution");
+        try {
+            assert.equal(vscode.workspace.getConfiguration("owlr").get("charactersPerSecond"), 40);
+            assert.equal(vscode.workspace.getConfiguration("owlr").get("reducedMotion"), true);
+
+            // Live stream + cancel, Read preview, and failed Codex draft never open a playback preview or saved file.
+            const cancelId = await cancelled.claude("rm", "Edit", { old_string: "stay", new_string: "unconfirmed" });
+            await cancelled.hook("rm", { hook_event_name: "PostToolUse", tool_name: "Read", tool_use_id: "rm-read",
+                tool_input: { file_path: cancelled.file }, tool_response: {} });
+            await cancelled.codex(patch("rm-bad", cancelled.file, "@@\n-stay\n+draft\n"), ended("rm-bad", "failed"));
+            await sleep(400);
+            assert.equal(anyPlayback(), false, "reduced motion must not open virtual playback previews");
+            assert.equal(openFiles().includes(cancelled.file), false, "unconfirmed previews must not open the file");
+            await cancelled.cancel("rm", cancelId);
+            await sleep(300);
+            assert.equal(openFiles().includes(cancelled.file), false, "cancelled edit must not appear as saved");
+
+            // Multi-file confirmed edit opens both final saved files directly with zero virtual preview frames.
+            fs.writeFileSync(first.file, "alpha\nBETA\n");
+            fs.writeFileSync(second.file, "one\nTWO\n");
+            await first.hook("rm", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "rm-edit-1", turn_id: "rm-turn",
+                tool_input: { file_path: first.file, old_string: "beta", new_string: "BETA" },
+                tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" alpha", "-beta", "+BETA"] }] } });
+            await second.hook("rm", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "rm-edit-2", turn_id: "rm-turn",
+                tool_input: { file_path: second.file, old_string: "two", new_string: "TWO" },
+                tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 2, lines: [" one", "-two", "+TWO"] }] } });
+            await until(() => openFiles().includes(first.file) && openFiles().includes(second.file));
+            assert.equal(anyPlayback(), false, "confirmed multi-file edit must skip virtual playback frames");
+
+            // Last AI Changes recorded both files for the turn (read via owlr.browseGroups).
+            const originalCreateQuickPick = vscode.window.createQuickPick;
+            let groupItems = [];
+            vscode.window.createQuickPick = (...args) => {
+                const picker = originalCreateQuickPick.apply(vscode.window, args);
+                const show = picker.show.bind(picker);
+                picker.show = () => {
+                    groupItems = [...picker.items];
+                    picker.hide();
+                };
+                return picker;
+            };
+            try {
+                await vscode.commands.executeCommand("owlr.browseGroups");
+            } finally {
+                vscode.window.createQuickPick = originalCreateQuickPick;
+            }
+            const recorded = groupItems.map(item => item.node).find(g => g?.id === "rm/rm-turn");
+            assert.ok(recorded, "Last AI Changes group was not recorded in reduced motion");
+            assert.deepEqual(recorded.files.map(f => path.basename(vscode.Uri.parse(f.uri).fsPath)).sort(), ["rm-a.txt", "rm-b.txt"]);
+
+            // Verified line attribution (AI Blame) recorded on the edited line of rm-a.txt.
+            const firstDoc = await vscode.workspace.openTextDocument(first.file);
+            const firstEditor = await vscode.window.showTextDocument(firstDoc, { preview: false });
+            firstEditor.selection = new vscode.Selection(1, 0, 1, 1);
+            let blameItems;
+            vscode.window.showQuickPick = async rows => { blameItems = rows; return undefined; };
+            try {
+                await vscode.commands.executeCommand("owlr.showLineAttribution");
+            } finally {
+                vscode.window.showQuickPick = originalQuickPick;
+            }
+            assert.equal(blameItems?.[0]?.label, "Agent: Claude Code");
+
+            // User typing in another editor keeps focus; unsaved editor contents stay intact.
+            const dirtyDoc = await vscode.workspace.openTextDocument(dirty.file);
+            const dirtyEdit = new vscode.WorkspaceEdit();
+            dirtyEdit.insert(dirtyDoc.uri, new vscode.Position(0, 0), "unsaved\n");
+            await vscode.workspace.applyEdit(dirtyEdit);
+            assert.equal(dirtyDoc.isDirty, true);
+
+            const notesDoc = await vscode.workspace.openTextDocument(notes.file);
+            const notesEditor = await vscode.window.showTextDocument(notesDoc, { preview: false });
+            await notesEditor.edit(eb => eb.insert(new vscode.Position(1, 0), "typing now\n"));
+            assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, notes.file);
+
+            const duringTyping = project("rm-typing.txt", "before\n");
+            fs.writeFileSync(duringTyping.file, "after\n");
+            await duringTyping.hook("rm", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "rm-edit-typing",
+                tool_input: { file_path: duringTyping.file, old_string: "before", new_string: "after" },
+                tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-before", "+after"] }] } });
+            await sleep(500);
+            assert.equal(vscode.window.activeTextEditor?.document.uri.fsPath, notes.file, "typing focus must not be stolen");
+            assert.equal(notesDoc.getText(), "my note\ntyping now\n");
+
+            // Wait past the typing cooldown and verify dirty target keeps unsaved contents.
+            await sleep(1300);
+            fs.writeFileSync(dirty.file, "overwritten on disk\n");
+            await dirty.hook("rm", { hook_event_name: "PostToolUse", tool_name: "Edit", tool_use_id: "rm-edit-dirty",
+                tool_input: { file_path: dirty.file, old_string: "disk", new_string: "overwritten on disk" },
+                tool_response: { structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-disk", "+overwritten on disk"] }] } });
+            await sleep(400);
+            assert.equal(dirtyDoc.getText(), "unsaved\ndisk\n", "unsaved editor buffer must remain intact");
+
+            // Switching back to standard replay preserves manual speed and Follow selection.
+            await vscode.commands.executeCommand("owlr.toggleReducedMotion");
+            assert.equal(vscode.workspace.getConfiguration("owlr").get("reducedMotion"), false);
+            assert.equal(vscode.workspace.getConfiguration("owlr").get("charactersPerSecond"), 40);
+        } finally {
+            vscode.window.showQuickPick = originalQuickPick;
+            await vscode.commands.executeCommand("owlr.toggleAttribution");
+            await setting("reducedMotion", undefined);
+            await setting("charactersPerSecond", undefined);
+            for (const f of [notes.file, dirty.file]) {
+                const doc = vscode.workspace.textDocuments.find(d => d.uri.fsPath === f);
+                if (doc?.isDirty) {
+                    await vscode.window.showTextDocument(doc);
+                    await vscode.commands.executeCommand("workbench.action.files.revert");
+                }
+            }
+        }
     }
 };
 

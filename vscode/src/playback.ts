@@ -9,13 +9,19 @@ const scheme = "owlr-playback";
 export type PlaybackAgent = "Codex" | "Claude Code" | "Gemini" | Provider;
 type PlaybackTiming = { waiting: Waiting; finished: () => boolean };
 
-function timingSettings(): { speed: TypingSpeed; maxSeconds: number | null } {
+/** True when `target` is not already fully inside any visible editor range. */
+export function needsReveal(visible: readonly vscode.Range[], target: vscode.Range) {
+    return !visible.some(range => range.contains(target));
+}
+
+function timingSettings(): { speed: TypingSpeed; maxSeconds: number | null; reducedMotion: boolean } {
     const config = vscode.workspace.getConfiguration("owlr");
     const speed = config.get("charactersPerSecond");
     const limit = config.get("maxSecondsPerEdit");
     return {
         speed: typeof speed === "number" && Number.isInteger(speed) ? Math.max(1, Math.min(500, speed)) : "auto",
-        maxSeconds: typeof limit === "number" && Number.isInteger(limit) ? Math.max(1, Math.min(120, limit)) : null
+        maxSeconds: typeof limit === "number" && Number.isInteger(limit) ? Math.max(1, Math.min(120, limit)) : null,
+        reducedMotion: config.get("reducedMotion") === true
     };
 }
 
@@ -99,6 +105,7 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
         this.subscriptions = [
             vscode.workspace.registerTextDocumentContentProvider(scheme, this),
             vscode.commands.registerCommand("owlr.setSpeed", () => this.chooseSpeed()),
+            vscode.commands.registerCommand("owlr.toggleReducedMotion", () => this.setReducedMotion(!this.reducedMotion)),
             vscode.commands.registerCommand("owlr.pausePlayback", () => {
                 if (!this.session) return;
                 this.session.paused = !this.session.paused;
@@ -110,8 +117,11 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
                 this.session?.finish(true);
             }),
             vscode.workspace.onDidChangeConfiguration(e => {
-                if (!e.affectsConfiguration("owlr.charactersPerSecond") && !e.affectsConfiguration("owlr.maxSecondsPerEdit")) return;
+                if (!e.affectsConfiguration("owlr.charactersPerSecond")
+                    && !e.affectsConfiguration("owlr.maxSecondsPerEdit")
+                    && !e.affectsConfiguration("owlr.reducedMotion")) return;
                 this.timing = timingSettings();
+                if (this.timing.reducedMotion) this.cancel();
                 this.controls();
             }),
             vscode.workspace.onDidChangeTextDocument(e => {
@@ -150,9 +160,18 @@ export class Playback implements vscode.TextDocumentContentProvider, vscode.Disp
     preview(doc: vscode.TextDocument) { return this.open(doc, doc.getText().replace(/\r\n/g, "\n")); }
 
     get auto() { return this.timing.speed === "auto"; }
+    get reducedMotion() { return this.timing.reducedMotion; }
     get speedLabel() {
         const { speed } = this.timing;
         return speed === "auto" ? "Auto" : `${speed} chars/s`;
+    }
+
+    async setReducedMotion(enabled: boolean) {
+        if (enabled === this.timing.reducedMotion) return;
+        const config = vscode.workspace.getConfiguration("owlr");
+        const target = config.inspect("reducedMotion")?.workspaceValue !== undefined
+            ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+        await config.update("reducedMotion", enabled, target);
     }
 
     private async chooseSpeed() {

@@ -155,3 +155,74 @@ test("playback queue counter reflects pending edits, ignores duplicates, updates
     await Promise.all([firstDone, second, dup, third, cleanup]);
     assert.equal(queueStatus.visible, false);
 });
+
+test("reduced motion toggles cleanly, cancels active playback, preserves manual speed and avoids redundant reveals", async t => {
+    const commands = {}, buttons = [], writes = [];
+    let change, workspaceValue;
+    const settings = { charactersPerSecond: 42, maxSecondsPerEdit: null, reducedMotion: false };
+    const disposable = { dispose() {} };
+    const subscribe = () => disposable;
+    const vscode = {
+        ConfigurationTarget: { Global: 1, Workspace: 2 },
+        DecorationRangeBehavior: { ClosedClosed: 0 }, StatusBarAlignment: { Right: 2 }, ThemeColor: class {}, EventEmitter: class { dispose() {} },
+        commands: { registerCommand(name, fn) { commands[name] = fn; return disposable; } },
+        workspace: {
+            registerTextDocumentContentProvider: subscribe, onDidChangeTextDocument: subscribe, onDidCloseTextDocument: subscribe,
+            onDidChangeConfiguration(fn) { change = fn; return disposable; },
+            getConfiguration: () => ({
+                get: key => settings[key],
+                inspect: key => ({ workspaceValue: key === "reducedMotion" ? workspaceValue : undefined }),
+                update(key, value, target) {
+                    writes.push([key, value, target]);
+                    settings[key] = value;
+                    change({ affectsConfiguration: section => section === "owlr." + key });
+                }
+            })
+        },
+        window: {
+            createTextEditorDecorationType: subscribe, onDidChangeVisibleTextEditors: subscribe,
+            createStatusBarItem() { const button = { ...disposable, visible: false, show() { this.visible = true; }, hide() { this.visible = false; } }; buttons.push(button); return button; }
+        }
+    };
+    const load = Module._load;
+    let playback, needsReveal;
+    try {
+        Module._load = function(id, ...args) { return id === "vscode" ? vscode : load.call(this, id, ...args); };
+        delete require.cache[require.resolve("../out/playback")];
+        const mod = require("../out/playback");
+        needsReveal = mod.needsReveal;
+        playback = new mod.Playback({ info() {} }, () => undefined);
+    } finally { Module._load = load; }
+
+    t.after(() => playback.dispose());
+    playback.paintCursor = () => {};
+    assert.equal(playback.reducedMotion, false);
+    assert.equal(playback.speedLabel, "42 chars/s");
+
+    // Enabling reduced motion cancels an in-flight animated replay and preserves manual speed.
+    const active = playback.run({ setDecorations() {} }, {}, {}, "Codex", "Codex", () => true, () => {});
+    assert.equal(buttons[1].visible, true);
+    await commands["owlr.toggleReducedMotion"]();
+    assert.equal(await active, false);
+    assert.equal(playback.reducedMotion, true);
+    assert.equal(playback.speedLabel, "42 chars/s");
+    assert.equal(settings.charactersPerSecond, 42);
+    assert.ok(buttons.every(button => !button.visible));
+
+    // Toggling off respects workspace scope when set and still preserves manual speed.
+    workspaceValue = true;
+    await commands["owlr.toggleReducedMotion"]();
+    assert.equal(playback.reducedMotion, false);
+    assert.equal(playback.speedLabel, "42 chars/s");
+    assert.deepEqual(writes, [["reducedMotion", true, 1], ["reducedMotion", false, 2]]);
+
+    // needsReveal suppresses redundant reveals when the edited range is already on screen.
+    const range = (start, end) => ({
+        start, end,
+        contains: other => start <= other.start && end >= other.end
+    });
+    assert.equal(needsReveal([], range(2, 4)), true);
+    assert.equal(needsReveal([range(0, 20)], range(2, 4)), false);
+    assert.equal(needsReveal([range(10, 20)], range(2, 4)), true);
+    assert.equal(needsReveal([range(0, 3)], range(2, 4)), true);
+});

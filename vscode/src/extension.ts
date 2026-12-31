@@ -18,7 +18,7 @@ import { CodexDraft, draftResult } from "./codex-live";
 import { RecentCache } from "./cache";
 import { ClaudeTurns } from "./claude-turns";
 import { Live, LiveEdit, LiveEdits } from "./live";
-import { Playback } from "./playback";
+import { needsReveal, Playback } from "./playback";
 import { followDesktop } from "./desktop";
 import { followDesktopReads, ReadTarget } from "./desktop-reads";
 import { CodexConnection } from "./codex-client";
@@ -307,7 +307,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
         const target = tracker.target;
         controls.update({ connected: ready.size, folders: vscode.workspace.workspaceFolders?.length ?? 0,
             starting: starting.size > 0, editor: watchEnabled, current: target, name: tracker.describe(target),
-            defaultTarget: globalTarget, inherited: localTarget === undefined, speed: playback.speedLabel });
+            defaultTarget: globalTarget, inherited: localTarget === undefined, speed: playback.speedLabel,
+            reducedMotion: playback.reducedMotion });
         clearTimeout(statusTimer);
         const next = disposed ? undefined : tracker.nextChange(now);
         statusTimer = next === undefined ? undefined : setTimeout(updateStatus, next);
@@ -337,7 +338,8 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
 
     async function showPreview(event: ReturnType<typeof JSON.parse>, { canReveal, receivedAt }: Receipt) {
         // While the playback catches up, previews of files the agent read long ago only slow it down.
-        if (!canReveal() || Date.now() - receivedAt > STALE_PREVIEW_MS) return;
+        // Reduced motion skips unconfirmed read and before-edit previews altogether.
+        if (playback.reducedMotion || !canReveal() || Date.now() - receivedAt > STALE_PREVIEW_MS) return;
         const span = event.lines;
         if (span !== null && !(Array.isArray(span) && span.length === 2 && span.every(Number.isSafeInteger)
             && span[0] >= 1 && span[1] >= span[0])) return;
@@ -406,7 +408,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 event.turn_id ? thread + "/" + event.turn_id : "session:codex/" + thread, file, "Codex");
         }
         const dirty = () => vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString());
-        const allowed = () => received === generation && !disposed && !stopped() && playback.auto
+        const allowed = () => received === generation && !disposed && !stopped() && playback.auto && !playback.reducedMotion
             && Date.now() - lastTyped > 1200 && !dirty() && !ended();
         if (!allowed() || !tracker.accept(origin)) return;
         endDrafts(draft => draft.replacedBy(thread, item));
@@ -508,13 +510,13 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     /** Opens the preview if this edit is followed. The text is collected either way,
      * so that following again in the middle of a file continues where the agent is. */
     function showLive(live: Live | undefined, origin: Origin, stopped: () => boolean) {
-        if (!live || !live.followed() || live.playing || live.shown || live.dismissed || !playback.auto) return;
+        if (!live || !live.followed() || live.playing || live.shown || live.dismissed || !playback.auto || playback.reducedMotion) return;
         const uri = vscode.Uri.file(live.file);
         const typing = () => Date.now() - lastTyped <= 1200;
         if (typing()) { live.dismissed = true; return; }
         if (vscode.workspace.textDocuments.some(doc => doc.isDirty && doc.uri.toString() === uri.toString())) return;
         const received = generation;
-        const followed = () => received === generation && !disposed && !stopped() && playback.auto;
+        const followed = () => received === generation && !disposed && !stopped() && playback.auto && !playback.reducedMotion;
         const valid = () => !live.cancelled && followed() && !typing();
         live.playing = true;
         void queue.append(async () => {
@@ -676,7 +678,7 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 continue;
             }
             // Files ahead of this one speed up according to how much it has to type.
-            const steps = known || shown ? 0 : Replay.create(disk, edits, change.added, complete, change.before)?.remaining ?? 0;
+            const steps = known || shown || playback.reducedMotion ? 0 : Replay.create(disk, edits, change.added, complete, change.before)?.remaining ?? 0;
             void queue.edit(doc, report, steps, async previous => {
                 if (shown && (!valid() || previous)) await playback.closePreview(doc);
                 if (!valid()) return;
@@ -701,10 +703,11 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 clearPreview();
                 // The response changed this file again: the frame already shows it.
                 if (live?.shown && lives.continues(live)) { held.add(live.file); return entry; }
-                // Far behind the agent, show the result at once instead of animating it.
+                // Far behind the agent, or in reduced motion, show the saved result at once instead of animating it.
+                const direct = playback.reducedMotion;
                 const create = () => Replay.create(disk, edits, change.added, complete, change.before ?? playback.snapshot(doc));
                 const agent = source === "Codex Desktop" ? "Codex" : source;
-                const show = shown || live?.shown || Date.now() - receivedAt >= STALE_EDIT_MS || await playback.play(doc, create, agent, valid,
+                const show = direct || shown || live?.shown || Date.now() - receivedAt >= STALE_EDIT_MS || await playback.play(doc, create, agent, valid,
                     tracker.cursorLabel(origin), { waiting: queue.waiting, finished });
                 if (!show || !valid()) {
                     await playback.closePreview(doc);
@@ -718,7 +721,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 const all = [...(live?.earlier ?? []).filter(([, last]) => last < doc.lineCount), ...lines].sort(([a], [b]) => a - b);
                 const ranges = all.map(([first, last]) => new vscode.Range(doc.lineAt(first).range.start, doc.lineAt(last).range.end));
                 editor.setDecorations(mark, ranges);
-                if (ranges.length) editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+                if (ranges.length && (!direct || needsReveal(editor.visibleRanges, ranges[0]))) {
+                    editor.revealRange(ranges[0], vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+                }
                 if (source === "Claude Code") recentClaude.set(doc, { version: doc.version, ranges: signature, at: Date.now() });
                 log.info("Opened", path.relative(root, file), all.map(([a, b]) => `${a + 1}-${b + 1}`).join(", "), source);
                 return entry;
@@ -1051,10 +1056,22 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
                 }
             }
             if (event.affectsConfiguration("owlr.charactersPerSecond")) {
-                if (!playback.auto) {
+                if (!playback.auto || playback.reducedMotion) {
                     for (const file of drafts.keys()) removeDraft(file);
                     hideLives();
                 } else showLives();
+                updateStatus();
+            }
+            if (event.affectsConfiguration("owlr.reducedMotion")) {
+                if (playback.reducedMotion) {
+                    for (const file of drafts.keys()) removeDraft(file);
+                    held.clear();
+                    hideLives();
+                    playback.cancel();
+                    const previous = previewDocument;
+                    clearPreview();
+                    if (previous) void queue.append(() => playback.closePreview(previous));
+                } else if (playback.auto) showLives();
                 updateStatus();
             }
             // A higher limit starts waiting commands at once. A lower one lets running commands finish.
@@ -1066,7 +1083,9 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
             applyFollow();
         }),
         vscode.workspace.onDidChangeTextDocument(e => {
-            if (e.contentChanges.length && e.document.isDirty && e.document === vscode.window.activeTextEditor?.document) lastTyped = Date.now();
+            // VS Code can report the first edit to a clean file with isDirty still false
+            // and then flip isDirty in a follow-up event with no contentChanges.
+            if (e.document.isDirty && e.document === vscode.window.activeTextEditor?.document) lastTyped = Date.now();
         }),
         vscode.workspace.onDidChangeWorkspaceFolders(e => {
             e.removed.forEach(folder => {
