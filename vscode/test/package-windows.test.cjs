@@ -23,7 +23,9 @@ function runPackage(t, { draft = false, failTarget = "" } = {}) {
         fs.writeFileSync(target, text);
     };
     write("vscode/package.json", '{ "version": "1.2.3" }');
+    write("vscode/CHANGELOG.md", "# Changelog\n\n## 1.2.3\n- Test release\n");
     write("vscode/scripts/package.ps1", fs.readFileSync(path.resolve(__dirname, "../scripts/package.ps1")));
+    write("vscode/scripts/verify-vsix.cjs", fs.readFileSync(path.resolve(__dirname, "../scripts/verify-vsix.cjs")));
     write("target/x86_64-pc-windows-msvc/release/owlr.exe", "cli");
     write("target/setup.exe", "setup");
     write("installer/build-windows.ps1",
@@ -33,11 +35,52 @@ function runPackage(t, { draft = false, failTarget = "" } = {}) {
     write("shims/npx.cmd", '@"%OWLR_TEST_NODE%" "%~dp0npx.cjs" %*\r\n');
     write("shims/npx.cjs", `
         const fs = require("node:fs");
+        const path = require("node:path");
         const args = process.argv.slice(2);
         const bin = fs.existsSync("bin") ? fs.readdirSync("bin").sort() : [];
         fs.appendFileSync(__dirname + "/calls", JSON.stringify({ args, bin }) + "\\n");
         if (process.env.OWLR_TEST_FAIL && args.includes(process.env.OWLR_TEST_FAIL)) process.exit(3);
-        fs.writeFileSync(args[args.indexOf("--out") + 1], "vsix");
+        const pkgText = fs.readFileSync("package.json", "utf8");
+        const version = JSON.parse(pkgText).version;
+        const targetIdx = args.indexOf("--target");
+        const targetAttr = targetIdx >= 0 ? ' TargetPlatform="' + args[targetIdx + 1] + '"' : "";
+        const manifest = '<?xml version="1.0" encoding="utf-8"?><PackageManifest Version="2.0.0"><Metadata><Identity Language="en-US" Id="owlr" Version="' + version + '" Publisher="JJordan0C"' + targetAttr + ' /></Metadata></PackageManifest>';
+        const files = [
+            ["extension.vsixmanifest", Buffer.from(manifest, "utf8")],
+            ["extension/package.json", Buffer.from(pkgText, "utf8")],
+            ["extension/CHANGELOG.md", fs.readFileSync("CHANGELOG.md")],
+            ...bin.map(name => ["extension/bin/" + name, fs.readFileSync(path.join("bin", name))])
+        ];
+        const crc32 = buf => {
+            let c = 0xffffffff;
+            for (let i = 0; i < buf.length; i++) {
+                c ^= buf[i];
+                for (let b = 0; b < 8; b++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+            }
+            return (c ^ 0xffffffff) >>> 0;
+        };
+        const locals = [], centrals = [];
+        let offset = 0;
+        for (const [name, data] of files) {
+            const nameBuf = Buffer.from(name, "utf8");
+            const crc = crc32(data);
+            const local = Buffer.alloc(30 + nameBuf.length);
+            local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4);
+            local.writeUInt32LE(crc, 14); local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22);
+            local.writeUInt16LE(nameBuf.length, 26); nameBuf.copy(local, 30);
+            locals.push(local, data);
+            const central = Buffer.alloc(46 + nameBuf.length);
+            central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6);
+            central.writeUInt32LE(crc, 16); central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24);
+            central.writeUInt16LE(nameBuf.length, 28); central.writeUInt32LE(offset, 42); nameBuf.copy(central, 46);
+            centrals.push(central);
+            offset += local.length + data.length;
+        }
+        const centralBuf = Buffer.concat(centrals);
+        const eocd = Buffer.alloc(22);
+        eocd.writeUInt32LE(0x06054b50, 0); eocd.writeUInt16LE(files.length, 8); eocd.writeUInt16LE(files.length, 10);
+        eocd.writeUInt32LE(centralBuf.length, 12); eocd.writeUInt32LE(offset, 16);
+        fs.writeFileSync(args[args.indexOf("--out") + 1], Buffer.concat([...locals, centralBuf, eocd]));
     `);
     const result = powershell(["-File", path.join(root, "vscode/scripts/package.ps1"),
         "-Repo", "owner/name", ...(draft ? ["-Draft"] : [])], {
