@@ -35,3 +35,51 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/test
+
+  editor-host:
+    name: VS Code host tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VSCODE_VERSION: 1.151.1
+      VSCODE_URL: https://vscode.download.prss.microsoft.com/dbazure/download/stable/5333c1dd678257d8b3d71cbd683e0923ad2d3d0d/code-stable-x64-1797643138.tar.gz
+      VSCODE_SHA256: c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Select stable Rust
+        run: rustup default stable
+
+      - name: Build debug CLI
+        run: cargo build --locked
+
+      - name: Build extension
+        working-directory: vscode
+        run: npm ci && npm run build
+
+      - name: Download pinned VS Code and ensure Xvfb
+        run: |
+          if ! command -v xvfb-run >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xvfb
+          fi
+          mkdir -p "$RUNNER_TEMP/vscode"
+          curl -fsSL "$VSCODE_URL" -o "$RUNNER_TEMP/vscode.tar.gz"
+          echo "$VSCODE_SHA256  $RUNNER_TEMP/vscode.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/vscode.tar.gz" -C "$RUNNER_TEMP/vscode"
+          rm -f "$RUNNER_TEMP/vscode.tar.gz"
+          echo "VSCODE_EXECUTABLE=$RUNNER_TEMP/vscode/VSCode-linux-x64/code" >> "$GITHUB_ENV"
+
+      - name: Run VS Code live host suite
+        working-directory: vscode
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:host
+
+      - name: Run VS Code map host suite
+        working-directory: vscode
+        run: xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:host:map

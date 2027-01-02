@@ -58,6 +58,18 @@ VSCODE_EXECUTABLE=/path/to/VSCode-linux-x64/code npm run test:host:attribution
 The command builds the extension first and exits with a non-zero status if the
 suite fails or VS Code cannot be started.
 
+The live playback and Project Map host suites also require a debug CLI binary
+(`cargo build --locked` first). On headless Linux, run them under `xvfb-run`
+against the extracted VS Code binary (the same setup used by the **VS Code host
+tests (Linux)** pull request job):
+
+```bash
+cargo build --locked
+cd vscode && npm ci && npm run build
+VSCODE_EXECUTABLE=/path/to/VSCode-linux-x64/code xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:host
+VSCODE_EXECUTABLE=/path/to/VSCode-linux-x64/code xvfb-run -a -s "-screen 0 1280x1024x24" npm run test:host:map
+```
+
 For Project Map, the extension uses the bundled CLI so both sides speak the
 same protocol. A development host looks in `target/debug` first. The universal
 package and other extension commands check `~/.cargo/bin` (or `$CARGO_HOME/bin`),

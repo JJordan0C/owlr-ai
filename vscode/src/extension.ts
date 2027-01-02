@@ -1011,23 +1011,31 @@ export function activate(context: vscode.ExtensionContext, status: OwlStatus) {
     }
     const invalidateNavigation = registerMapNavigation(context, mapSource);
     const configs = vscode.workspace.createFileSystemWatcher("**/.owlr/project.json");
+    // On Linux inotify, creating `.owlr/` and writing `.owlr/project.json` back-to-back can
+    // race ahead of watch attachment on the new folder, so also watch `.owlr` itself.
+    const configDirs = vscode.workspace.createFileSystemWatcher("**/.owlr");
     const configurationChanged = async (uri: vscode.Uri) => {
         const folder = vscode.workspace.getWorkspaceFolder(uri);
-        if (!folder || uri.scheme !== "file" || path.relative(folder.uri.fsPath, uri.fsPath) !== path.join(".owlr", "project.json")) return;
+        if (!folder || uri.scheme !== "file") return;
+        const rel = path.relative(folder.uri.fsPath, uri.fsPath);
+        const configRel = path.join(".owlr", "project.json");
+        if (rel !== configRel && rel !== ".owlr") return;
+        const configUri = rel === ".owlr" ? vscode.Uri.file(path.join(folder.uri.fsPath, configRel)) : uri;
         const root = [...folderMonitors].find(([, m]) => m.folder.uri.toString() === folder.uri.toString())?.[0] ?? folder.uri.fsPath;
         scans.invalidate(root);
         loading.delete("manual:" + root);
-        if (scans.deferChange(root, () => void configurationChanged(uri))) return;
+        if (scans.deferChange(root, () => void configurationChanged(configUri))) return;
         const status = await scans.status(root);
         if (disposed) return;
         if (status !== "ready") stopStructure(root);
-        else if (structures.has(root)) structures.get(root)!.tracker.userSave(uri.fsPath);
+        else if (structures.has(root)) structures.get(root)!.tracker.userSave(configUri.fsPath);
         else await startStructure(root, folder.uri);
         invalidateNavigation(root);
         await MapPanel.current?.invalidate(root);
     };
     context.subscriptions.push(configs, configs.onDidCreate(configurationChanged), configs.onDidChange(configurationChanged),
-        configs.onDidDelete(configurationChanged), vscode.commands.registerCommand("owlr.scanProject", () => scans.choose()));
+        configs.onDidDelete(configurationChanged), configDirs, configDirs.onDidCreate(configurationChanged),
+        configDirs.onDidDelete(configurationChanged), vscode.commands.registerCommand("owlr.scanProject", () => scans.choose()));
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => {
         if (doc.uri.scheme !== "file") return;
         for (const [root, { tracker }] of structures) if (isInside(root, doc.uri.fsPath)) tracker.userSave(doc.uri.fsPath);

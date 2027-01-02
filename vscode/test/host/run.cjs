@@ -7,7 +7,8 @@ const path = require("node:path");
 
 const extension = path.resolve(__dirname, "../..");
 const exe = process.platform === "win32" ? "owlr.exe" : "owlr";
-const cli = path.resolve(extension, "../target/debug", exe);
+const cli = process.env.OWLR_CLI_PATH || path.resolve(extension, "../target/debug", exe);
+const { createProcessCleaner } = require("./process-group.cjs");
 
 function editor() {
     if (process.env.VSCODE_EXECUTABLE) return process.env.VSCODE_EXECUTABLE;
@@ -43,14 +44,73 @@ for (const name of Object.keys(env)) if (/^(ELECTRON_|VSCODE_|CLAUDE_CODE|OWLR_P
 const workspace = map ? require("./map-fixture.cjs").create(at) : at("workspace");
 const tests = demo ? [] : ["--extensionTestsPath=" + path.join(__dirname, map ? "map.cjs" : "live.cjs"), "--disable-workspace-trust"];
 if (demo) console.log("Open Owlr AI: Show Project Map in the temporary VS Code window. Closing the window removes the demo.");
-const child = spawn(editor(), [workspace, "--extensionDevelopmentPath=" + extension, ...tests,
+const linuxFlags = process.platform === "linux"
+    ? ["--disable-gpu", ...(process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [])]
+    : [];
+const detached = process.platform !== "win32";
+const editorBin = editor();
+const shell = process.platform === "win32" && /\.(cmd|bat)$/i.test(editorBin);
+const child = spawn(editorBin, [workspace, "--extensionDevelopmentPath=" + extension, ...tests,
     "--user-data-dir=" + at("user"), "--extensions-dir=" + at("extensions"),
-    "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage"], { env, stdio: "ignore" });
-const deadline = demo ? undefined : setTimeout(() => child.kill(), 180_000);
-child.on("exit", code => {
+    "--skip-welcome", "--skip-release-notes", "--use-inmemory-secretstorage", ...linuxFlags], {
+    env, detached, shell, stdio: ["ignore", "ignore", "pipe"]
+});
+let stderr = "";
+child.stderr?.on("data", chunk => {
+    if (stderr.length < 65_536) stderr += chunk.toString("utf8");
+});
+
+let timedOut = false;
+let interrupted = false;
+let cleaned = false;
+const rawKillGrace = Number(process.env.OWLR_HOST_KILL_GRACE_MS);
+const killGraceMs = Number.isFinite(rawKillGrace) && rawKillGrace > 0 ? rawKillGrace : 2000;
+const cleaner = createProcessCleaner(child, { detached, killGraceMs });
+function cleanupDir() {
+    if (cleaned) return;
+    cleaned = true;
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+}
+
+const rawTimeout = Number(process.env.OWLR_HOST_TIMEOUT_MS);
+const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 180_000;
+const deadline = demo ? undefined : setTimeout(() => {
+    timedOut = true;
+    void cleaner.terminateGroup();
+}, timeoutMs);
+
+for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+        if (interrupted) return;
+        interrupted = true;
+        clearTimeout(deadline);
+        cleaner.terminateGroup().finally(() => {
+            cleanupDir();
+            process.exit(1);
+        });
+    });
+}
+
+child.on("error", error => {
     clearTimeout(deadline);
+    cleaner.terminateGroup().finally(() => {
+        cleanupDir();
+        console.error(error);
+        process.exitCode = 1;
+    });
+});
+child.on("close", async code => {
+    clearTimeout(deadline);
+    if (interrupted) return;
+    // Keep cleaning the spawned POSIX process group even after the leader exits so
+    // helpers that ignore SIGTERM are killed before the runner exits.
+    await cleaner.terminateGroup();
+    if (interrupted) return;
     const log = fs.existsSync(at("result.log")) ? fs.readFileSync(at("result.log"), "utf8") : "VS Code did not run the tests.\n";
     if (!demo) process.stdout.write(log);
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    process.exitCode = code === 0 && (demo || /^done$/m.test(log)) ? 0 : 1;
+    if (timedOut) process.stderr.write(`VS Code host test timed out after ${timeoutMs}ms.\n`);
+    const ok = !timedOut && code === 0 && (demo || (/^done$/m.test(log) && !/^FAIL /m.test(log)));
+    if (!ok && stderr.trim()) process.stderr.write(stderr);
+    cleanupDir();
+    process.exitCode = ok ? 0 : 1;
 });
