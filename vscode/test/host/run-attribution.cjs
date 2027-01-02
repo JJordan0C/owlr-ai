@@ -1,7 +1,8 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn, execFileSync } = require("node:child_process");
+const { spawn } = require("node:child_process");
+const { createProcessCleaner } = require("./process-group.cjs");
 
 const executable = process.env.VSCODE_EXECUTABLE;
 if (!executable) throw Error("Set VSCODE_EXECUTABLE to the VS Code program.");
@@ -28,26 +29,50 @@ const child = spawn(executable, [at("workspace"), "--extensionDevelopmentPath=" 
     "--extensionTestsPath=" + path.join(__dirname, "attribution.cjs"), "--user-data-dir=" + at("user"),
     "--extensions-dir=" + at("extensions"), "--disable-workspace-trust", "--skip-welcome", "--skip-release-notes",
     "--use-inmemory-secretstorage", ...linuxFlags], { env, detached, shell, stdio: ["ignore", "ignore", "inherit"] });
-function killEditor(signal = "SIGTERM") {
-    if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
-    try {
-        if (detached) process.kill(-child.pid, signal);
-        else if (process.platform === "win32") {
-            try { execFileSync("taskkill", ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore" }); }
-            catch { child.kill(signal); }
-        } else child.kill(signal);
-    } catch { /* already exited */ }
+let timedOut = false;
+let interrupted = false;
+let cleaned = false;
+const rawKillGrace = Number(process.env.OWLR_HOST_KILL_GRACE_MS);
+const killGraceMs = Number.isFinite(rawKillGrace) && rawKillGrace > 0 ? rawKillGrace : 2000;
+const cleaner = createProcessCleaner(child, { detached, killGraceMs });
+function cleanupDir() {
+    if (cleaned) return;
+    cleaned = true;
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
+const rawTimeout = Number(process.env.OWLR_HOST_TIMEOUT_MS);
+const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 60_000;
 const deadline = setTimeout(() => {
-    killEditor("SIGTERM");
-    setTimeout(() => killEditor("SIGKILL"), 2000).unref();
-}, 60_000);
-child.on("error", error => console.error(error));
-child.on("close", code => {
+    timedOut = true;
+    void cleaner.terminateGroup();
+}, timeoutMs);
+for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+        if (interrupted) return;
+        interrupted = true;
+        clearTimeout(deadline);
+        cleaner.terminateGroup().finally(() => {
+            cleanupDir();
+            process.exit(1);
+        });
+    });
+}
+child.on("error", error => {
     clearTimeout(deadline);
-    killEditor("SIGTERM");
+    cleaner.terminateGroup().finally(() => {
+        cleanupDir();
+        console.error(error);
+        process.exitCode = 1;
+    });
+});
+child.on("close", async code => {
+    clearTimeout(deadline);
+    if (interrupted) return;
+    await cleaner.terminateGroup();
+    if (interrupted) return;
     const result = fs.existsSync(at("result.log")) ? fs.readFileSync(at("result.log"), "utf8") : "VS Code did not run the tests.\n";
     process.stdout.write(result);
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-    process.exitCode = code === 0 && /^done$/m.test(result) && !/^FAIL /m.test(result) ? 0 : 1;
+    if (timedOut) process.stderr.write(`VS Code attribution host test timed out after ${timeoutMs}ms.\n`);
+    cleanupDir();
+    process.exitCode = !timedOut && code === 0 && /^done$/m.test(result) && !/^FAIL /m.test(result) ? 0 : 1;
 });

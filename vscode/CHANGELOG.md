@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- On Linux, Project Map now reliably detects `.owlr/project.json` when the
+  `.owlr` directory and snapshot file are created back-to-back.
+
 ## 0.1.35 - 2026-12-29
 
 ### Added
