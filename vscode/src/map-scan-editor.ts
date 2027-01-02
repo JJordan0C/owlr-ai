@@ -2,6 +2,14 @@ import { spawn } from "node:child_process";
 
 export type AskEditor = (prompt: string, signal: AbortSignal) => Promise<string | undefined>;
 
+// Older CLIs repeat the cost notice on stderr after consent. It is never
+// the reason a scan failed, even when the process exits without a diagnostic.
+export function scanFailure(stderr: string) {
+    return stderr.replace(/^owlr-scan .*$/gm, "")
+        .replace(/^owlr map: This analysis can use substantial tokens and incur charges\..*$/gm, "")
+        .replace(/^owlr map: /gm, "").trim().slice(-360) || "Owlr CLI unavailable or timed out.";
+}
+
 /** Rust owns the review. Answer each request before it prepares the next one.
  * Stream the frames so a large workspace never buffers all prompts at once. */
 export function runEditorScan(exe: string, args: string[], timeout: number, ask: AskEditor,
@@ -54,8 +62,7 @@ export function runEditorScan(exe: string, args: string[], timeout: number, ask:
         child.on("close", code => {
             controller.abort();
             if (cancelled) return resolve(undefined);
-            if (code !== 0) return reject(Error(reason.replace(/^owlr-scan .*$/gm, "").trim().slice(-360)
-                || "Owlr CLI unavailable or timed out."));
+            if (code !== 0) return reject(Error(scanFailure(reason)));
             if (line || waiting || result === undefined) return reject(Error(invalid));
             resolve(result);
         });

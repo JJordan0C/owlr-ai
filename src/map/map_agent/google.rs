@@ -226,7 +226,8 @@ fn run(
 
 // Never echo diagnostics, tool events, conversation IDs or untrusted output.
 fn answer(bytes: &[u8], structured: bool) -> Result<Reply, String> {
-    let invalid = "Antigravity did not return one successful scan answer.";
+    let invalid = "Antigravity returned an invalid scan response.";
+    let failed = "Antigravity reported an error. Check sign-in, model access and quota.";
     let mut result = None;
     for line in bytes
         .split(|&b| b == b'\n')
@@ -235,16 +236,26 @@ fn answer(bytes: &[u8], structured: bool) -> Result<Reply, String> {
         let mut frame: Value = serde_json::from_slice(line).map_err(|_| invalid)?;
         match frame["event"].as_str() {
             Some("result") if result.is_none() => result = Some(frame["result"].take()),
-            Some("result" | "error") | None => return Err(invalid.into()),
+            Some("result") => return Err("Antigravity returned multiple final answers.".into()),
+            Some("error") => return Err(failed.into()),
+            None => return Err(invalid.into()),
             _ => {}
         }
     }
-    let result = result.ok_or(invalid)?;
+    let result = result.ok_or("Antigravity closed without a final answer.")?;
+    if result["finished_reason"] == "print_timeout" {
+        return Err("Antigravity timed out before it finished the scan request.".into());
+    }
+    if result["finished_reason"] == "interrupted"
+        || matches!(result["status"].as_str(), Some("INTERRUPTED" | "CANCELED"))
+    {
+        return Err("Antigravity stopped before it finished the scan request.".into());
+    }
     if result["status"] != "SUCCESS"
         || !result["finished_reason"].is_null()
         || !result["error"].is_null() && result["error"] != ""
     {
-        return Err(invalid.into());
+        return Err(failed.into());
     }
     if !result["denied_actions"].is_null()
         && !result["denied_actions"]
@@ -254,12 +265,15 @@ fn answer(bytes: &[u8], structured: bool) -> Result<Reply, String> {
         return Err("Antigravity attempted a restricted action. Scan stopped.".into());
     }
     let bytes = if structured {
-        let object = result["structured_output"].as_object().ok_or(invalid)?;
+        let object = result["structured_output"]
+            .as_object()
+            .ok_or("Antigravity did not return the required structured answer.")?;
         serde_json::to_vec(object).map_err(|_| invalid)?
     } else {
         result["response"]
             .as_str()
-            .ok_or(invalid)?
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("Antigravity returned an empty answer.")?
             .as_bytes()
             .to_vec()
     };
@@ -323,9 +337,9 @@ mod tests {
             answer(&[&event[..], b"\n", ok].concat(), false).unwrap().bytes,
             b"{}"
         );
-        assert!(answer(ok, true).is_err());
-        assert!(answer(event, false).is_err());
-        assert!(answer(&[&ok[..], b"\n", ok].concat(), false).is_err());
+        assert!(answer(ok, true).err().unwrap().contains("structured answer"));
+        assert!(answer(event, false).err().unwrap().contains("without a final answer"));
+        assert!(answer(&[&ok[..], b"\n", ok].concat(), false).err().unwrap().contains("multiple"));
         assert!(
             answer(
                 br#"{"event":"result","result":{"status":"ERROR","response":"{}"}}"#,
@@ -333,6 +347,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn incomplete_turns_explain_why_without_exposing_provider_details() {
+        for (reason, message) in [("print_timeout", "timed out"), ("interrupted", "stopped"), ("error", "reported an error")] {
+            let frame = json!({"event":"result","result":{"status":"ERROR","finished_reason":reason,
+                "error":"private data","structured_output":{"components":[],"httpClients":[]}}});
+            let error = answer(frame.to_string().as_bytes(), true).err().unwrap();
+            assert!(error.contains(message) && !error.contains("private data"));
+        }
     }
 
     #[test]

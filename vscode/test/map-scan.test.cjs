@@ -48,10 +48,11 @@ function scenario({ ready = false, choices = [], actions = [], agents = ["claude
             if (kind === "done") completed.push(detail);
         }
     };
-    ui.pick = async items => {
+    ui.pick = async (items, prompt) => {
         menus.push(items.map(i => i.label));
         options.push(items);
         const label = choices.shift();
+        if (typeof label === "function") return label(items, prompt, workspace);
         if (label === undefined) return;
         const choice = items.find(i => i.label === label);
         assert.ok(choice, "unexpected choice " + label);
@@ -99,7 +100,11 @@ function scenario({ ready = false, choices = [], actions = [], agents = ["claude
                 context: folders.flatMap((_, root) => plan.context.map(c => ({ ...c, root }))) };
         }
         if (args[0] === "--assist-plan") return plan;
-        if (runAssist && args[0] === "--assist") return runAssist(runScanCommand, root, args, report);
+        if (args[0] === "--init-local") {
+            ready = true;
+            return { version: 1, initialized: true, repositories: folders.length };
+        }
+        if (runAssist && args[0].endsWith("assist")) return runAssist(runScanCommand, root, args, report);
         if (fail === true || fail === root) throw Error("Input changed");
         if (ask) for (const prompt of prompts) {
             const answer = await ask(prompt, new AbortController().signal);
@@ -299,6 +304,52 @@ test("scan history times only confirmed work through display and accepts only re
         const [entry] = s.history.entries(projectScope);
         assert.equal(entry.durationMs, 5234);
         assert.equal(entry.totalTokens, [12845, 0].includes(totalTokens) ? totalTokens : undefined);
+    }
+});
+
+test("Antigravity failure offers an explicit local map without charging for a retry", async t => {
+    const processes = require("node:child_process");
+    const execFile = processes.execFile;
+    const reason = "Antigravity did not return one successful scan answer.";
+    t.mock.method(processes, "execFile", (_exe, _args, options, done) => execFile(process.execPath, ["-e", [
+        "console.error('owlr map: This analysis can use substantial tokens and incur charges. Up to three requests may send metadata.');",
+        "console.error('owlr-scan agent 101 120');",
+        "console.error('owlr-scan antigravity-history Some scan conversations may remain in Antigravity history.');",
+        "console.error('owlr map: " + reason + "'); process.exitCode = 1;"
+    ].join("\n")], options, done));
+    for (const mode of ["local", "cancel", "lost trust", "unsaved", "ready", "workspace", "old CLI"]) {
+        const batch = mode === "workspace";
+        const folders = batch ? ["project", "server"] : ["project"];
+        const recover = (items, prompt, workspace) => {
+            assert.equal(items[0].label, "Build local map");
+            assert.ok(prompt.placeHolder.startsWith(reason));
+            assert.match(prompt.placeHolder, /may remain in Antigravity history/);
+            assert.doesNotMatch(prompt.placeHolder, /tokens|charges|owlr-scan|owlr map:/);
+            if (mode === "lost trust") workspace.isTrusted = false;
+            if (mode === "unsaved") workspace.textDocuments.push({ isDirty: true,
+                uri: { scheme: "file", fsPath: path.join("project", ".owlr/project.json") } });
+            return mode === "cancel" ? undefined : items[0];
+        };
+        const ready = mode === "ready";
+        const s = antigravity({ agents: ["antigravity-cli"], folders, ready,
+            choices: [...batch ? ["All repositories"] : [], "Gemini", "gemini-local", recover],
+            agyModels: ["gemini-local"], runAssist: (run, root, args, report) => run("owlr", root, args, report) });
+        if (mode !== "old CLI") s.plan.localSetup = true;
+        await s.scan.choose(undefined, "full");
+        assert.equal(s.commands.filter(c => c[1].endsWith("assist")).length, 1);
+        const built = ready || batch || mode === "local";
+        const init = s.commands.filter(c => c[1] === "--init-local");
+        assert.deepEqual(init, built && !ready ? [["project", "--init-local", ...batch ? ["--peer", "server"] : [],
+            "--plan-id", s.plan.id]] : []);
+        if (mode === "old CLI") {
+            assert.ok(s.errors[0].startsWith(reason));
+            assert.doesNotMatch(s.errors[0], /tokens|charges/);
+        } else if (mode === "unsaved") assert.match(s.errors[0], /unsaved changes/);
+        else assert.deepEqual(s.errors, []);
+        assert.deepEqual(s.done, built ? folders.map(root => [root, false]) : []);
+        assert.deepEqual(s.shown, built ? [folders] : []);
+        assert.equal(s.history.summary(projectScope).last?.local, built || undefined);
+        assert.equal(s.history.summary(projectScope).ai, undefined);
     }
 });
 
@@ -562,7 +613,7 @@ test("the scan command reads all pages and evidence through the real stdout buff
     const processes = require("node:child_process");
     const execFile = processes.execFile;
     const script = [
-        "const roots = Number(process.argv[1]), pages = 1 + 31 * roots;",
+        "const roots = Number(process.argv[1]), pages = 1 + 119 * roots;",
         "const prompt = 'x'.repeat(pages * 48000);",
         "const context = Array.from({length:1024 * roots}, () => ({tool:'readDocs', file:'README.md', evidence:'a'.repeat(1400)}));",
         "process.stdout.write(JSON.stringify({pages, prompt, context, maxRounds:3 * pages}));"
@@ -573,23 +624,27 @@ test("the scan command reads all pages and evidence through the real stdout buff
     });
     const { runScanCommand } = scenario();
     const result = await runScanCommand("owlr", "project", ["--assist-plan"]);
-    assert.equal(result.prompt.length, 32 * 48000);
+    assert.equal(result.prompt.length, 120 * 48000);
     assert.equal(result.context.length, 1024);
     const workspace = await runScanCommand("owlr", "project", ["--workspace-plan", "--peer", "other"]);
-    assert.equal(workspace.prompt.length, 63 * 48000);
+    assert.equal(workspace.prompt.length, 239 * 48000);
     assert.equal(workspace.context.length, 2048);
 });
 
-test("a joint review shares the first page and allows up to 31 more per folder", async () => {
-    for (const pages of [63, 64]) {
-        const s = scenario({ folders: ["client", "server"], choices: ["All repositories", "Claude Code", "sonnet"] });
-        Object.assign(s.plan, assistedPlan, { pages, maxRounds: pages * 3 });
+test("large plans show their cost and wait for consent, including joint reviews", async () => {
+    for (const pages of [33, 64]) for (const action of [undefined, start, "Build local map"]) {
+        const batch = pages === 64;
+        const folders = batch ? ["client", "server"] : ["client"];
+        const s = scenario({ folders, choices: [...batch ? ["All repositories"] : [], "Claude Code", "sonnet"],
+            actions: [action] });
+        Object.assign(s.plan, assistedPlan, { pages, maxRounds: pages * 3, localSetup: true });
         await s.scan.choose();
-        if (pages === 63) {
-            assert.deepEqual(s.errors, []);
-            assert.match(s.dialogs[0][1], /189 requests in total/);
-        } else assert.equal(s.errors.length, 1);
-        assert.equal(s.commands.at(-1)[1], "--workspace-plan");
+        assert.deepEqual(s.errors, []);
+        assert.ok(s.dialogs[0][1].includes(pages * 3 + " requests in total (" + pages + " parts)"));
+        assert.match(s.dialogs[0][1], /tokens.*charges/);
+        assert.equal(s.commands.filter(c => c[1].endsWith("assist")).length, Number(action === start));
+        assert.equal(s.commands.filter(c => c[1] === "--init-local").length, Number(action === "Build local map"));
+        assert.deepEqual(s.done, action ? folders.map(root => [root, action === start]) : []);
     }
 });
 
@@ -653,7 +708,8 @@ test("review the context of a bounded assisted session before committing to its 
 });
 
 test("reject unreviewable plans and stop on cancelled preview or lost trust", async () => {
-    for (const invalid of [{ maxRounds: 50 }, { maxRounds: 99, pages: 33 }, { maxRounds: 3, pages: 2 },
+    for (const invalid of [{ maxRounds: 50 }, { maxRounds: 99, pages: 32 }, { maxRounds: 3, pages: 2 },
+        { maxRounds: 0, pages: 0 }, { maxRounds: 99 }, { maxRounds: 1e17, pages: 1e17 / 3 },
         { context: [{ tool: "readDocs" }] }, { guide: "" },
         { context: [{ ...assistedPlan.context[0], root: 1 }] }]) {
         const s = scenario();
@@ -723,7 +779,7 @@ test("an incremental scan reviews only uncovered changes, in as many parts as it
     Object.assign(s.plan, assistedPlan, { maxRounds: 9, pages: 3, incremental: true, technologies: 4 });
     await s.scan.choose();
     assert.deepEqual(s.errors, []);
-    assert.match(s.dialogs[0][1], /Up to 9 requests in total \(3 parts, so nothing is left out\)/);
+    assert.match(s.dialogs[0][1], /Up to 9 requests in total \(3 parts\)/);
     assert.match(s.dialogs[0][1], /4 technologies and route styles to verify/);
     assert.match(s.dialogs[0][1], /adds the answers to the assisted hints/);
     assert.deepEqual(s.history.entries(projectScope).map(entry => entry.kind), ["changes"]);

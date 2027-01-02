@@ -71,6 +71,7 @@ const FORMATS: &[&str] = &["json", "mermaid", "inventory"];
 const USAGE: &str = "Usage: owlr map [ROOT] [--format json|mermaid|inventory] [--view all|architecture|data|pages] [--out FILE]
        owlr map [ROOT] --assist-plan [--incremental | --peer ROOT ...]
        owlr map ROOT --workspace-plan --peer ROOT [--peer ROOT ...]
+       owlr map ROOT --init-local --plan-id ID [--peer ROOT ...]
        owlr map ROOT --workspace-assist --peer ROOT ... --agent AGENT --model MODEL --plan-id ID
        owlr map [ROOT] --assist --agent codex|claude-code|gemini|antigravity-cli --model MODEL [--effort LEVEL] --plan-id ID [--incremental] [--workspace-context JSON]
        owlr map [ROOT] --scan-status
@@ -352,7 +353,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             "--out" => out = Some(rest.next().copied().ok_or(USAGE)?),
             "--check-config" => check = true,
             "--scan-status" | "--assist-plan" | "--assist" | "--assist-efforts" | "--assist-models"
-            | "--workspace-plan" | "--workspace-assist" | "--reset-plan" | "--reset-map" => {
+            | "--workspace-plan" | "--workspace-assist" | "--init-local" | "--reset-plan" | "--reset-map" => {
                 if setup.action.replace(arg).is_some() { return Err(USAGE.to_string()); }
             }
             "--model" if setup.model.is_none() => setup.model = Some(rest.next().copied().ok_or(USAGE)?),

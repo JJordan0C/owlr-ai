@@ -22,6 +22,17 @@ names and code structure to its provider using your existing account.
 Even filtered excerpts may contain sensitive project information. Cancel before starting
 to leave the repository unchanged. No agent runs on opening the map.
 
+The confirmation shows the maximum number of requests. For scans over 32
+parts, choose **Start AI-Assisted Scan** to continue or **Build local map**
+to skip the agent. If the agent fails to answer during a scan, Owlr also
+offers **Build local map**. Requests already sent may incur charges.
+
+The local option keeps manual settings and previous decisions. For folders
+that need setup, it initializes an empty set of decisions in
+`.owlr/project.json`. The map uses local detection and may miss project
+conventions. You can run **Full AI-Assisted Scan** later. Only completed AI
+reviews appear in **AI scan history**.
+
 Each root needs one successful setup, including projects with only manual
 hints or old snapshots. The versioned `assisted` section of `.owlr/project.json`
 records completion, even if the agent abstains on every question. A shared
@@ -91,10 +102,9 @@ classifies components and areas, and can suggest Python import roots,
 possible access checks, router groups and reusable registration functions.
 Rust checks only that each answer uses known indexes and values.
 
-Nothing is cut to fit a request. A large project is reviewed in parts, up to
-32, and the confirmation shows how many requests that takes. Each part has
-up to three requests: the initial choices, then specific evidence the agent
-asks for by number. Rust tries the draft in memory and batches relevant
+Owlr splits large inventories into parts so every candidate can be reviewed.
+Each part starts with the proposed choices and allows up to two follow-up
+requests for specific evidence. Rust tries the draft in memory and batches relevant
 lookups and unresolved cases for refinement. The session ends early when no
 further evidence is needed.
 
@@ -182,8 +192,13 @@ owlr map --assist --agent claude-code --model sonnet --plan-id ID
 owlr map --out snapshot.json
 ```
 
+For local setup, use `owlr map --init-local --plan-id ID` after reviewing
+`--assist-plan`. For a workspace, use the ID from `--workspace-plan` and
+repeat the same root and `--peer` arguments. Owlr checks that the plan is
+current and initializes only folders without saved decisions.
+
 For a review of the uncovered items only, pass `--incremental` to both
-commands. It requires an earlier assisted scan of the same folder.
+commands. It requires an earlier setup of the same folder.
 
 ```sh
 owlr map --assist-plan --incremental

@@ -291,6 +291,10 @@ case "$line" in *'"event":"user"'*inventory*) ;; *) exit 4 ;; esac
 if IFS= read -r extra; then exit 5; fi
 echo 'ignored diagnostics' >&2
 echo '{"event":"init","conversation_id":"b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3"}'
+if test -f "$HOME/incomplete"; then
+  echo '{"event":"result","result":{"conversation_id":"b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3","status":"SUCCESS","response":"private details"}}'
+  exit 0
+fi
 echo '{"event":"result","result":{"conversation_id":"b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3","status":"SUCCESS","usage":{"total_tokens":369},"response":"dc602248-f63b-4311-b7ad-96e79e6d03cf","structured_output":{"components":[],"httpClients":[]}}}'
 "#);
     fs::set_permissions(home.path().join(backend), fs::Permissions::from_mode(0o700)).unwrap();
@@ -319,6 +323,33 @@ echo '{"event":"result","result":{"conversation_id":"b7cdeee9-a2ab-4bd0-84da-99b
         fs::read_to_string(home.path().join("cleaned")).unwrap(),
         "conversations clean --yes b7cdeee9-a2ab-4bd0-84da-99ba82ab15a3\n"
     );
+    let second = tempfile::tempdir().unwrap();
+    put(second.path(), "web/main.dart", "api.get('/items');");
+    fs::create_dir(second.path().join(".owlr")).unwrap();
+    fs::write(second.path().join(".owlr/project.json"), r#"{"version":1,"profile":"service"}"#).unwrap();
+    put(home.path(), "incomplete", "");
+    let local = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_owlr"))
+        .current_dir(second.path()).arg("map").args(args)
+        .env("HOME", home.path()).env("PATH", "").output().unwrap();
+    let preview: Value = serde_json::from_slice(&local(&["--assist-plan"]).stdout).unwrap();
+    assert_eq!(preview["localSetup"], true);
+    let id = preview["id"].as_str().unwrap();
+    let failed = local(&["--assist", "--agent", "antigravity-cli", "--model", "gemini-fixture", "--plan-id", id]);
+    let reason = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success() && reason.contains("structured answer"), "{reason}");
+    assert!(!reason.contains("tokens") && !reason.contains("private details"));
+    let status = || serde_json::from_slice::<Value>(&local(&["--scan-status"]).stdout).unwrap();
+    assert_eq!(status()["initialized"], false);
+    assert!(!local(&["--init-local"]).status.success());
+    assert!(!local(&["--init-local", "--plan-id", "stale"]).status.success());
+    assert_eq!(status()["initialized"], false);
+    assert!(local(&["--init-local", "--plan-id", id]).status.success());
+    let config: Value = serde_json::from_slice(&fs::read(second.path().join(".owlr/project.json")).unwrap()).unwrap();
+    assert_eq!(config["profile"], "service");
+    assert!(config["assisted"].get("reviewed").is_none());
+    assert!(local(&[]).status.success());
+    assert!(local(&["--assist-plan", "--incremental"]).status.success());
+    assert_eq!(fs::read_to_string(home.path().join("cleaned")).unwrap().lines().count(), 2);
 }
 
 #[cfg(windows)]
@@ -411,6 +442,7 @@ fn gemini_editor_scan_of_a_workspace_uses_the_joint_review() {
     };
     let preview = command("--workspace-plan").output().unwrap();
     let plan: Value = serde_json::from_slice(&preview.stdout).unwrap();
+    assert!(plan["notice"].as_str().unwrap().contains("tokens"));
     assert_eq!(plan["editorAgents"], json!(["codex-ide", "claude-code-ide", "gemini-ide"]));
     let mut child = command("--workspace-assist")
         .args(["--agent", "gemini-ide", "--model", "gemini", "--plan-id", plan["id"].as_str().unwrap()])
@@ -428,6 +460,15 @@ fn gemini_editor_scan_of_a_workspace_uses_the_joint_review() {
     for dir in [&a, &b] {
         assert!(dir.path().join(".owlr/project.json").is_file());
     }
+    let previous = fs::read(a.path().join(".owlr/project.json")).unwrap();
+    fs::remove_file(b.path().join(".owlr/project.json")).unwrap();
+    let init = |id: &str| command("--init-local").args(["--plan-id", id]).output().unwrap();
+    assert!(!init(plan["id"].as_str().unwrap()).status.success());
+    assert!(!b.path().join(".owlr/project.json").exists());
+    let next: Value = serde_json::from_slice(&command("--workspace-plan").output().unwrap().stdout).unwrap();
+    assert!(init(next["id"].as_str().unwrap()).status.success());
+    assert_eq!(fs::read(a.path().join(".owlr/project.json")).unwrap(), previous);
+    assert!(b.path().join(".owlr/project.json").is_file());
 }
 
 #[test]
@@ -456,6 +497,7 @@ fn first_scan_is_explicit_and_plan_is_read_only() {
     let denied = run(&["--assist", "--agent", "codex", "--model", "test"]);
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("--plan-id"));
+    assert!(!String::from_utf8_lossy(&denied.stderr).contains("tokens"));
     let stale = run(&["--assist", "--agent", "codex", "--model", "test", "--plan-id", &"f".repeat(64)]);
     assert!(!stale.status.success());
     assert!(String::from_utf8_lossy(&stale.stderr).contains("changed"));

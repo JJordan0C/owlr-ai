@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project Map shows the maximum request count before you confirm a scan.
+  Reviews can continue beyond 32 parts. If an agent fails to answer, you
+  can choose **Build local map** without sending another request. The error
+  message now separates the cause from the earlier token warning.
+
 ## 0.1.35 - 2026-12-29
 
 ### Added

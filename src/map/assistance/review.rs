@@ -10,7 +10,7 @@ use std::{
     path::Path,
 };
 
-pub(super) const NOTICE: &str = "This analysis can use substantial tokens and incur charges. Up to three requests may send metadata, filtered documentation excerpts, dependency names and code structure to the selected provider.";
+pub(super) const NOTICE: &str = "This analysis can use substantial tokens and incur charges. Each part can send up to three requests with metadata, filtered documentation excerpts, dependency names and code structure to the selected provider.";
 pub(super) const MAX_ROUNDS: usize = 3;
 pub(super) const GUIDE: &str = include_str!("../../../skills/project-map/REVIEW.md");
 const BATCH: usize = 8;

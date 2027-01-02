@@ -170,6 +170,7 @@ impl<'a> Joint<'a> {
         };
         json!({"version":3,"id":self.id,"agents":available.agents,"agentSources":available.sources,
             "editorAgents":map_agent::EDITORS,"antigravityDesktop":available.antigravity,"prompt":prompt,"effort":true,"pages":1 + extra,
+            "notice":review::NOTICE,"localSetup":true,
             "maxRounds":review::MAX_ROUNDS * (1 + extra),"guide":format!("{}\n\n{GUIDE}",review::GUIDE),"context":context,
             "repositories":self.roots.len(),"contracts":self.contracts.as_array().unwrap().len(),
             "directories":count(|c|c.components.len()),"clients":count(|c|c.http_clients.len()),
@@ -300,6 +301,11 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
     let joint = Joint::prepare(roots, "inventory")?;
     if preview {
         println!("{}", joint.preview());
+    } else if options.action == Some("--init-local") {
+        if options.plan_id != Some(&joint.id) {
+            return Err(CHANGED.into());
+        }
+        return super::init_local(&joint.roots, &joint.plans);
     } else {
         let (Some(expected), Some(agent), Some(model)) =
             (options.plan_id, options.agent, options.model)
@@ -309,7 +315,6 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
         if expected != joint.id {
             return Err(CHANGED.into());
         }
-        eprintln!("owlr map: {}", review::NOTICE);
         let mut session = map_agent::session(&joint.roots, agent, model, options.effort)?;
         let count = joint.roots.len();
         joint.apply(expected, |s| session.ask(s))?;

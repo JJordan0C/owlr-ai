@@ -144,18 +144,15 @@ impl Candidates {
     }
 
     /// Moves one choice to the front of `later`, for the next review page.
-    pub fn defer(&mut self, other: usize, later: &mut Self) -> bool {
-        if self.len() <= other {
-            return false;
-        }
+    pub fn defer(&mut self, later: &mut Self) -> Option<usize> {
+        use super::assistance::shift;
         if self.domains.len() > self.guards.len() {
-            later.domains.insert(0, self.domains.pop().unwrap());
+            shift(&mut self.domains, &mut later.domains)
         } else if self.guards.len() > self.roots.len() {
-            later.guards.insert(0, self.guards.pop().unwrap());
+            shift(&mut self.guards, &mut later.guards)
         } else {
-            later.roots.insert(0, self.roots.pop().unwrap());
+            shift(&mut self.roots, &mut later.roots)
         }
-        true
     }
 
     /// Keeps the choices `keep` accepts by kind and identity.

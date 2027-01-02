@@ -5,7 +5,7 @@ import { CodexClient } from "./codex-client";
 import { editorAgent } from "./map-scan-chat";
 import { GeminiDesktop } from "./map-gemini-file";
 import { scanProviders, type Capabilities, type Provider, type Route } from "./map-scan-providers";
-import { runEditorScan, type AskEditor } from "./map-scan-editor";
+import { runEditorScan, scanFailure, type AskEditor } from "./map-scan-editor";
 import type { Root } from "./map-workspace";
 import type { ScanMode } from "./map-panel";
 import type { ScanUI } from "./map-scan-ui";
@@ -31,6 +31,7 @@ interface Plan extends Capabilities {
     technologies?: number;
     /** Requests of one review. Rust pages a large project instead of cutting it. */
     pages?: number;
+    localSetup?: boolean;
     incremental?: boolean;
     effort?: boolean;
 }
@@ -40,10 +41,8 @@ const unavailable = "Check access to .owlr/project.json and update the Owlr CLI 
 
 type Report = (stage: string, current: number, total: number) => void;
 
-// Rust sends all pages in one JSON string, plus up to 2 MiB of evidence per root.
-// Allow for JSON escaping and the joint request, instructions and envelope.
-const pagesPerRoot = 32;
-const planBytesPerRoot = 2 * pagesPerRoot * (48 << 10) + (2 << 20);
+// Bound the preview's memory independently of the cost of the agent requests.
+const previewBytes = 64 << 20;
 
 export function runScanCommand(exe: string, root: string, args: string[], report?: Report,
     ask?: AskEditor, binary?: string): Promise<unknown> {
@@ -53,7 +52,7 @@ export function runScanCommand(exe: string, root: string, args: string[], report
         const lines = (tail + chunk).split(/\r?\n/);
         tail = lines.pop()!.slice(-100);
         for (const line of lines) {
-            const event = /^owlr-scan (inventory|contracts|agent|review|validate|save) (\d{1,2}) (\d{1,2})$/.exec(line);
+            const event = /^owlr-scan (inventory|contracts|agent|review|validate|save) (\d+) (\d+)$/.exec(line);
             if (event) report(event[1], Number(event[2]), Number(event[3]));
         }
     };
@@ -61,17 +60,16 @@ export function runScanCommand(exe: string, root: string, args: string[], report
     return new Promise((resolve, reject) => {
         const count = Math.min(64, 1 + args.filter(arg => arg === "--peer").length);
         const preview = args[0] === "--assist-plan" || args[0] === "--workspace-plan";
-        const maxBuffer = preview ? (1 << 20) + planBytesPerRoot * count : (512 << 10) + (256 << 10) * count;
+        const maxBuffer = preview ? Math.max(previewBytes, (1 << 20) + (5 << 20) * count) : (512 << 10) + (256 << 10) * count;
         const timeout = args[0] === "--scan-status" ? 10000 : 240000 * count + (args[0].endsWith("assist") ? 4 * 3600000 : 0);
         // Make the official extension's native executable discoverable to this
         // scan only. Rust still checks it against every repository in the plan.
         const env = binary ? { ...process.env, PATH: path.dirname(binary) + path.delimiter + (process.env.PATH ?? "") } : undefined;
         const child = execFile(exe, ["map", root, ...args], { windowsHide: true, timeout, maxBuffer, env }, (error, stdout, stderr) => {
             if (/^owlr-scan antigravity-history /m.test(stderr)) report?.("antigravity-history", 0, 0);
-            const reason = stderr.replace(/^owlr-scan .*$/gm, "").trim().slice(-360);
             if (preview && error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
                 return reject(new Error("Scan preview exceeds the size limit. Select fewer folders or exclude generated files."));
-            if (error) return reject(new Error(reason || "Owlr CLI unavailable or timed out."));
+            if (error) return reject(new Error(scanFailure(stderr)));
             try { resolve(JSON.parse(stdout)); }
             catch { reject(new Error(unavailable)); }
         });
@@ -126,13 +124,11 @@ async function chooseModel(route: Route, provider: Provider, label: string, ui: 
 }
 
 function checkPlan(plan: Plan, roots: number) {
-    // Joint scans combine the first page of every repository in a single request.
-    const maxPages = 1 + (pagesPerRoot - 1) * roots;
     if ((roots > 1 ? plan?.version !== 3 || plan.repositories !== roots ||
             !Number.isSafeInteger(plan.contracts) || plan.contracts! < 0 : plan?.version !== 1 && plan?.version !== 2)
         || !/^[a-f0-9]{64}$/.test(plan.id) || typeof plan.prompt !== "string" || !plan.prompt
-        || (plan.version !== 1 && (!Number.isSafeInteger(plan.maxRounds) || plan.maxRounds! < 3 || plan.maxRounds! % 3 !== 0
-            || plan.maxRounds! > 3 * maxPages || (plan.pages !== undefined && plan.maxRounds !== 3 * plan.pages)
+        || (plan.version !== 1 && (!Number.isSafeInteger(plan.maxRounds) || plan.maxRounds! < 3
+            || plan.maxRounds !== 3 * (plan.pages ?? 1)
             || typeof plan.guide !== "string" || !plan.guide
             || !Array.isArray(plan.context) || plan.context.length > roots * 8192 || !plan.context.every(item =>
                 typeof item?.tool === "string" && typeof item.file === "string" && item.evidence != null
@@ -201,17 +197,18 @@ export class ProjectScan {
         return this.states.get(root) === pending ? state : this.status(root);
     }
 
+    private checkFiles(targets: Root[]) {
+        for (const root of targets) {
+            const config = path.join(root.id, ".owlr", "project.json");
+            if (vscode.workspace.textDocuments.some(doc =>
+                doc.isDirty && doc.uri.scheme === "file" && !path.relative(config, doc.uri.fsPath)))
+                throw Error("Save or discard your unsaved changes to " + root.name + "/.owlr/project.json first.");
+        }
+    }
+
     private async reset(ui: ScanUI, targets: Root[], valid: () => boolean) {
         if (!targets.length) return true;
-        const checkFiles = () => {
-            for (const root of targets) {
-                const config = path.join(root.id, ".owlr", "project.json");
-                if (vscode.workspace.textDocuments.some(doc =>
-                    doc.isDirty && doc.uri.scheme === "file" && !path.relative(config, doc.uri.fsPath)))
-                    throw Error("Save or discard your unsaved changes to " + root.name + "/.owlr/project.json before resetting.");
-            }
-        };
-        checkFiles();
+        this.checkFiles(targets);
         const peers = targets.slice(1).flatMap(r => ["--peer", r.id]);
         const plan = await this.run(targets[0].id, ["--reset-plan", ...peers]) as {
             version?: number; id?: string; repositories?: number
@@ -224,7 +221,7 @@ export class ProjectScan {
             "This removes the saved scan decisions from .owlr/project.json and returns the map to first setup. " +
             "Manual settings and source files are preserved. No agent will run.\n\n" + targets.map(r => r.id).join("\n"));
         if (!confirmed || !valid()) return false;
-        checkFiles();
+        this.checkFiles(targets);
         for (const r of targets) this.saving.add(r.id);
         ui.progress("Resetting Project Map", scope);
         try {
@@ -326,17 +323,21 @@ export class ProjectScan {
             const incremental = action === "changes";
             const scope = incremental ? ["--incremental"] : [];
             const peers = selected.slice(1).flatMap(r => ["--peer", r.id]);
+            let reviewing = false;
             const report: Report = (stage, current, total) => {
                 if (stage === "antigravity-history") {
                     historyNotice = "\n\nOwlr could not confirm removal of every scan conversation. Some may remain in Antigravity history.";
                     return;
                 }
-                const end = Math.min(total, current + Number(stage === "inventory" || stage === "validate"));
-                const name = selected.slice(current - 1, end).map(r => r.name).join(" + ");
-                if (stage === "agent" || stage === "review") {
+                reviewing = stage === "agent" || stage === "review";
+                if (reviewing) {
                     ui.progress((stage === "agent" ? "Waiting for agent" : "Checking answers") + " · round " + current,
                         "Up to " + total + " rounds for " + title + (batch ? " · Joint workspace analysis" : ""), "AI-assisted scan");
-                } else if (stage === "contracts") ui.progress("Matching calls and handlers", title);
+                    return;
+                }
+                const end = Math.min(total, current + Number(stage === "inventory" || stage === "validate"));
+                const name = selected.slice(current - 1, end).map(r => r.name).join(" + ");
+                if (stage === "contracts") ui.progress("Matching calls and handlers", title);
                 else ui.progress((stage === "validate" ? "Rechecking evidence" : stage === "save" ? "Saving hints" : "Reading declarations")
                     + " · " + name, (end === current ? current : current + "–" + end) + " / " + total + (total === 1 ? " repository" : " repositories"));
             };
@@ -390,11 +391,38 @@ export class ProjectScan {
             }
             const { directories, responsibilities = 0, clients, wrappers = 0, apiChoices, registrations, containers,
                 technologies = 0, maxRounds = 3, pages = 1 } = plan;
-            const start = "Start AI-Assisted Scan", review = "Review input";
+            const start = "Start AI-Assisted Scan", review = "Review input", local = "Build local map";
+            const canBuildLocally = !pending.length || plan.localSetup === true;
+            const localDetail = pending.length
+                ? "Owlr will initialize .owlr/project.json where needed and keep your manual settings and saved decisions. You can review the map with AI later."
+                : "Owlr will use your saved settings and decisions.";
+            const buildLocally = async () => {
+                if (!valid() || !canBuildLocally) return;
+                if (pending.length) {
+                    this.checkFiles(selected);
+                    for (const r of selected) this.saving.add(r.id);
+                    ui.progress("Preparing local map", title);
+                    try {
+                        const result = await this.run(root.id, ["--init-local", ...peers, "--plan-id", plan.id], report) as {
+                            version?: number; initialized?: boolean; repositories?: number
+                        };
+                        if (result?.version !== 1 || result.initialized !== true || result.repositories !== selected.length)
+                            throw Error("Could not verify local map setup.");
+                    } finally {
+                        for (const r of selected) this.invalidate(r.id);
+                    }
+                }
+                if (valid()) await finish();
+            };
+            const offerLocal = pages > 32 && canBuildLocally;
             for (;;) {
                 const action = await ui.message(
                     "Scan " + title + " with " + choice.label + " (" + modelLabel + (effort ? " · " + effort : "") + ")?",
                     [
+                        plan.version === 1 ? "Your account may be charged."
+                            : "Up to " + maxRounds + " requests in total" + (pages > 1 ? " (" + pages + " parts)" : "")
+                            + ". This scan can use many tokens and incur charges. The selected provider may receive filtered README and architecture excerpts, dependency names, code structure and counts of unresolved cases.",
+                        ...(offerLocal ? ["To skip AI, choose Build local map. " + localDetail] : []),
                         ...(desktop ? [
                             "Open " + root.name + " in Antigravity Desktop and select Gemini. Owlr opens a prepared message for each request. Press Enter to send it. Owlr cannot switch or verify the model. The app can include extra context. Owlr writes the request and reads the reply in .owlr, then removes both temporary files."
                         ] : []),
@@ -406,10 +434,6 @@ export class ProjectScan {
                             ...(pending.length ? ["First setup required for " + pending.join(", ") + "."] : []),
                             "One joint request with indexed repositories and " + plan.contracts + " possible HTTP contracts. All configurations are validated before saving."
                         ] : []),
-                        ...(plan.version !== 1 ? [
-                            "Up to " + maxRounds + " requests in total" + (pages > 1 ? " (" + pages + " parts, so nothing is left out)" : "")
-                            + " can use a substantial number of tokens and incur charges. The selected provider may receive filtered README and architecture excerpts, dependency names, code structure and counts of unresolved cases. Review input to inspect the available context.",
-                        ] : []),
                         directories + " directories · " + technologies + " technologies and route styles to verify · " + responsibilities + " areas · "
                             + clients + " clients · " + wrappers + " HTTP wrappers.",
                         ...(apiChoices ? [apiChoices + " API choices for source roots, possible access checks and functional areas. Review includes relative paths and local function names."] : []),
@@ -417,12 +441,13 @@ export class ProjectScan {
                             " to review. Owlr shares the kind, file, name and use count of each helper. Future scans recheck the code locally."] : []),
                         ...(containers ? [containers + (containers === 1 ? " container" : " containers") +
                             " without a build that shows the application inside. Owlr shares the file, service name and image name of each one."] : []),
-                        "The agent may send relative paths, technologies, language and file counts, local classification signals, function and receiver names, call signatures and counts to its provider. Your account may be charged.",
+                        "The agent may send relative paths, technologies, language and file counts, local classification signals, function and receiver names, call signatures and counts to its provider.",
                         incremental ? "Owlr adds the answers to the assisted hints in .owlr/project.json and keeps every other decision and your manual settings."
-                            : "A thorough first scan can take time and use more tokens. Owlr replaces assisted hints in .owlr/project.json and keeps your manual settings.",
+                            : "Owlr replaces assisted hints in .owlr/project.json and keeps your manual settings.",
                         "Normal and automatic scans apply the saved decisions locally, so new files under a confirmed framework appear without AI. When a scan finds something those decisions do not cover, the Project view lists it and you can review only those changes."
-                    ].join("\n\n"), start, review);
+                    ].join("\n\n"), start, review, ...(offerLocal ? [local] : []));
                 if (!valid()) return;
+                if (action === local && offerLocal) return await buildLocally();
                 if (action === start) break;
                 if (action !== review) return;
                 let preview = { label: "Exact input to the agent", text: plan.prompt };
@@ -446,9 +471,21 @@ export class ProjectScan {
             ui.progress("Rechecking the approved inventory", title);
             const editor = picked.chat ?? desktop;
             const ask = editor ? editorAgent(ui, editor, maxRounds, valid, choice.label, choice.description) : undefined;
-            const result = await this.run(root.id, [batch ? "--workspace-assist" : "--assist", ...peers, ...scope,
-                "--agent", route.agent, "--model", model, ...(effort ? ["--effort", effort] : []), "--plan-id", plan.id], report, ask, binary
-            ) as { version?: number; initialized?: boolean; repositories?: number; totalTokens?: number };
+            let result: { version?: number; initialized?: boolean; repositories?: number; totalTokens?: number };
+            try {
+                result = await this.run(root.id, [batch ? "--workspace-assist" : "--assist", ...peers, ...scope,
+                    "--agent", route.agent, "--model", model, ...(effort ? ["--effort", effort] : []), "--plan-id", plan.id],
+                    report, ask, binary) as typeof result;
+            } catch (error) {
+                if (!valid()) return;
+                if (!reviewing || !canBuildLocally || !(error instanceof Error)) throw error;
+                const proceed = await ui.pick([{ label: local, description: localDetail }], {
+                    title: "Build the map without AI?",
+                    placeHolder: error.message + historyNotice + "\n\nNo further requests will be sent to the agent."
+                });
+                if (proceed) await buildLocally();
+                return;
+            }
             if (ask && result === undefined) return;
             if (result?.version !== 1 || result.initialized !== true || (batch && result.repositories !== selected.length))
                 throw Error("AI setup did not complete.");

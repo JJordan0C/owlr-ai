@@ -83,7 +83,7 @@ fn describe(root: &Path, plan: &Plan) -> Value {
     json!({"version":2, "id":plan.id, "agents":available.agents, "agentSources":available.sources,
         "editorAgents":map_agent::EDITORS, "antigravityDesktop":available.antigravity, "prompt":prompt, "effort":true,
         "notice":review::NOTICE, "maxRounds":review::MAX_ROUNDS * plan.pages(), "guide":review::GUIDE,
-        "pages":plan.pages(), "incremental":plan.incremental,
+        "pages":plan.pages(), "incremental":plan.incremental, "localSetup":!plan.incremental,
         "context":pages().flat_map(|c| c.tools.iter().map(|t| &t.payload)).collect::<Vec<_>>(),
         "directories":count(|c| c.components.len()), "clients":count(|c| c.http_clients.len()),
         "wrappers":count(|c| c.http_wrappers.len()),"responsibilities":count(|c| c.responsibilities.len()),

@@ -56,7 +56,7 @@ pub(super) struct Client {
     pub receiver: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Hints {
     pub version: u32,
@@ -117,7 +117,7 @@ fn initialized(root: &Path) -> Result<bool, String> {
 }
 
 pub(super) fn require(root: &Path) -> Result<Vec<u8>, String> {
-    configured(root)?.ok_or_else(|| "First scan requires AI-Assisted Scan. Review 'owlr map [ROOT] --assist-plan', then use 'owlr map [ROOT] --assist --agent AGENT --model MODEL --plan-id ID'.".into())
+    configured(root)?.ok_or_else(|| "First scan requires setup. Review 'owlr map [ROOT] --assist-plan', then run an AI-Assisted Scan with '--assist --agent AGENT --model MODEL --plan-id ID' or use '--init-local --plan-id ID' for a local map.".into())
 }
 
 #[derive(Default, Serialize)]
@@ -379,9 +379,6 @@ struct Plan {
     id: String,
 }
 
-/// Requests one review may take, as a guard against a runaway inventory.
-const MAX_PAGES: usize = 32;
-
 #[cfg(test)]
 thread_local! {
     static PAGE_BUDGET: std::cell::Cell<usize> = const { std::cell::Cell::new(LIMIT) };
@@ -394,8 +391,13 @@ fn page_budget() -> usize {
     LIMIT
 }
 
-fn shift<T>(from: &mut Vec<T>, to: &mut Vec<T>) -> bool {
-    from.pop().map(|item| to.insert(0, item)).is_some()
+// Count the item and its comma, but not any optional field that disappears
+// with the last item. This keeps the estimate an upper bound on page size.
+pub(super) fn shift<T: Serialize>(from: &mut Vec<T>, to: &mut Vec<T>) -> Option<usize> {
+    let item = from.pop()?;
+    let bytes = serde_json::to_vec(&item).unwrap().len() + usize::from(!from.is_empty());
+    to.insert(0, item);
+    Some(bytes)
 }
 
 impl Candidates {
@@ -411,13 +413,13 @@ impl Candidates {
     }
 
     /// Moves the least important item to the front of `later`.
-    fn defer(&mut self, later: &mut Self) -> bool {
+    fn defer(&mut self, later: &mut Self) -> Option<usize> {
         let other = self.responsibilities.len().max(self.components.len());
         if self.tools.len() > other.max(self.registrations.len()) {
             return shift(&mut self.tools, &mut later.tools);
         }
-        if self.api.defer(other.max(self.registrations.len()), &mut later.api) {
-            return true;
+        if self.api.len() > other.max(self.registrations.len()) {
+            return self.api.defer(&mut later.api);
         }
         if self.registrations.len() > other {
             return shift(&mut self.registrations, &mut later.registrations);
@@ -429,12 +431,8 @@ impl Candidates {
             return shift(&mut self.responsibilities, &mut later.responsibilities);
         }
         shift(&mut self.components, &mut later.components)
-            || shift(&mut self.http_clients, &mut later.http_clients)
-            || shift(&mut self.http_wrappers, &mut later.http_wrappers)
-            || shift(&mut self.containers, &mut later.containers)
-            || shift(&mut self.responsibilities, &mut later.responsibilities)
-            || shift(&mut self.registrations, &mut later.registrations)
-            || shift(&mut self.tools, &mut later.tools)
+            .or_else(|| shift(&mut self.http_clients, &mut later.http_clients))
+            .or_else(|| shift(&mut self.http_wrappers, &mut later.http_wrappers))
     }
 
     /// Stable identities of everything a review decides on, with its path.
@@ -543,7 +541,12 @@ impl Plan {
                 return Err("Nothing changed since the last AI-Assisted Scan.".into());
             }
         }
-        let overview: Vec<String> = all.components.iter().map(|d| d.path.clone()).collect();
+        let mut overview: Vec<String> = all.components.iter().map(|d| d.path.clone()).collect();
+        // The optional directory list repeats on every later page. Leave room
+        // for actual choices even when that list alone would fill a request.
+        if serde_json::to_vec(&overview).unwrap().len() > budget.saturating_sub(SKILL.len()) / 4 {
+            overview.clear();
+        }
         let mut pages = vec![];
         let mut pending = Some(all);
         while let Some(mut page) = pending.take() {
@@ -551,22 +554,24 @@ impl Plan {
             if !pages.is_empty() {
                 page.overview = overview.clone();
             }
-            page.page = Some([99, 99]);
-            while page_prompt(&page).len() > budget {
-                if !page.defer(&mut later) {
+            // Reserve enough digits even for reviews with hundreds of parts.
+            page.page = Some([usize::MAX; 2]);
+            let mut size = page_prompt(&page).len();
+            while size > budget {
+                // Avoid serializing the entire remaining inventory on every move.
+                let Some(removed) = page.defer(&mut later) else {
+                    if page_prompt(&page).len() <= budget {
+                        break;
+                    }
                     return Err("Project Map skill exceeds prompt limit".into());
-                }
+                };
+                size -= removed;
             }
             if page.is_empty() && !later.is_empty() {
                 return Err("A single review item exceeds the prompt limit".into());
             }
             pages.push(page);
             if !later.is_empty() {
-                if pages.len() == MAX_PAGES {
-                    return Err(format!(
-                        "The review needs more than {MAX_PAGES} requests. Exclude generated or vendored folders in .owlr/project.json and try again."
-                    ));
-                }
                 pending = Some(later);
             }
         }
@@ -1021,9 +1026,47 @@ fn assist_scoped(
     plan.save(root, hints)
 }
 
+// A local setup records no verdicts. All candidates remain eligible for a
+// later assisted scan, and an existing review is never replaced.
+fn init_local(roots: &[&Path], plans: &[Plan]) -> Result<(), String> {
+    let mut edits = Vec::new();
+    for (&root, plan) in roots.iter().zip(plans) {
+        if plan.document.get("assisted").is_some() {
+            if !initialized(root)? {
+                return Err("Unsupported saved scan. Check .owlr/project.json.".into());
+            }
+            continue;
+        }
+        let bytes = plan.encode(&Hints { version: 2, ..Hints::default() })?;
+        edits.push((root, plan.original.as_deref(), bytes));
+    }
+    let count = edits.len();
+    for (i, (root, previous, bytes)) in edits.into_iter().enumerate() {
+        save_config(root, previous, &bytes)
+            .map_err(|err| format!("Initialized {i} of {count} local maps. {err}"))?;
+    }
+    println!("{}", json!({"version":1,"initialized":true,"repositories":roots.len()}));
+    Ok(())
+}
+
 pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
     if matches!(options.action, Some("--reset-plan" | "--reset-map")) {
         return reset::run(root, options);
+    }
+    if options.action == Some("--init-local") {
+        if options.agent.is_some() || options.model.is_some() || options.effort.is_some()
+            || options.context.is_some() || options.incremental || options.plan_id.is_none()
+        {
+            return Err(super::USAGE.into());
+        }
+        if options.peers.is_empty() {
+            let plan = Plan::prepare(root, false)?;
+            if options.plan_id != Some(&plan.id) {
+                return Err(CHANGED.into());
+            }
+            return init_local(&[root], &[plan]);
+        }
+        return joint::run(root, options);
     }
     if matches!(options.action,Some("--workspace-plan"|"--workspace-assist")) {
         return joint::run(root, options);
@@ -1054,9 +1097,8 @@ pub(super) fn run(root: &Path, options: Options<'_>) -> Result<(), String> {
         }
         (Some("--assist"), Some(agent), Some(model), expected) => {
             if expected.is_none() {
-                return Err(format!("{} Review --assist-plan and pass its --plan-id ID to consent.", review::NOTICE));
+                return Err("Review --assist-plan and pass its --plan-id ID to consent.".into());
             }
-            eprintln!("owlr map: {}", review::NOTICE);
             let mut agent_session = None;
             assist_scoped(root, expected, options.context, options.incremental, |prompt| {
                 let session = match &mut agent_session {
@@ -1090,6 +1132,41 @@ mod tests {
 
     fn page_of(prompt: &str) -> Value {
         serde_json::from_str(prompt.trim_end().rsplit('\n').next().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_large_review_still_reaches_confirmation_and_saves_every_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Use small pages to exercise three-digit page numbers on a small fixture.
+        let budget = SKILL.len() + 1024;
+        PAGE_BUDGET.with(|b| b.set(budget));
+        for i in 0..220 {
+            let folder = root.join(format!("mobile_application_{i:03}"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(folder.join("main.dart"), "api.get('/items');").unwrap();
+        }
+        let preview = peers::preview(root, &[], false).unwrap();
+        let pages = preview["pages"].as_u64().unwrap();
+        assert!(pages >= 100, "{pages}");
+        assert_eq!(preview["maxRounds"], 3 * pages);
+        assert!(preview["notice"].as_str().unwrap().contains("tokens"));
+        assert!(!initialized(root).unwrap());
+        let mut part = 0;
+        let mut clients = BTreeSet::new();
+        assist(root, preview["id"].as_str(), |prompt| {
+            assert!(prompt.len() <= budget);
+            let inventory = page_of(prompt);
+            part += 1;
+            assert_eq!(inventory["page"], json!([part, pages]));
+            for client in inventory["httpClients"].as_array().unwrap() {
+                assert!(clients.insert(client["file"].as_str().unwrap().to_owned()));
+            }
+            Ok(EMPTY.to_vec())
+        }).unwrap();
+        assert_eq!(part, pages);
+        assert_eq!(clients.len(), 220);
+        assert!(initialized(root).unwrap());
     }
 
     #[test]

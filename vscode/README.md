@@ -74,6 +74,9 @@ and argument names and counts to its provider. Owlr proposes each folder's
 technologies and route styles with their evidence, and the agent confirms
 or corrects them. A large project is reviewed in parts, up to three requests
 each, so a thorough setup can use substantial tokens and incur charges.
+Check the maximum request count before confirming. For scans over 32 parts
+or if the agent fails to answer, choose **Build local map** to continue
+without sending any further requests. You can review conventions with AI later.
 Rust checks the answers locally. Owlr reuses the saved decisions for new
 files and routes locally. For supported registration functions, the scanner
 checks the current definition and its uses before displaying the result.

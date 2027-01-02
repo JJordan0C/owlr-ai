@@ -111,8 +111,9 @@ filtered documentation excerpts and code structure to your agent's provider.
    In Antigravity IDE, Owlr can use the Google extension's local backend
    without a separate CLI installation. Choose the Gemini model in Owlr.
    The first scan asks your agent to confirm the repository's technologies
-   and conventions. It can use substantial tokens, so check **Review input**
-   before you start it. Later scans are local.
+   and conventions. This can use many tokens. Check the maximum request count
+   and **Review input** first. If the agent fails to answer, choose **Build local map**
+   to continue without another request. Later scans are local.
 4. Click **Owlr AI (Off)** in the status bar and choose **Auto**. Open the map,
    turn on **Live Impact** and start a new agent session in the folder.
 
