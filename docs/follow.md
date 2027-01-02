@@ -71,7 +71,9 @@ after setup to pick up the changes.
 Under **Settings**, set **Default agent** to **Auto**, a provider or
 **Off** (the initial default). **Show live edits** and **Show terminal commands**
 are independent, user-wide switches backed by `owlr watch`. Turning editor watch
-off pauses previews without changing which agent you follow.
+off pauses previews without changing which agent you follow. **Reduced motion**
+switches to direct saved-file opens without changing your Follow target or
+typing speed preference.
 
 Your last choice under **Live → Follow** takes precedence, even if it matches
 the current default. Select **Use default** from that menu to follow global changes again.
@@ -207,6 +209,31 @@ The default time limit per edit is 16 seconds in Auto and 6 seconds in Manual.
 Set `owlr.maxSecondsPerEdit` to override it. Pausing stops the playback clock.
 In Auto, a confirmed end still shows the result during a pause.
 Edits that have waited at least 10 seconds open at the result.
+
+### Reduced motion
+
+To follow which files an agent updates without typing animations, a moving caret,
+live previews or repeated scrolling, enable **Reduced motion**:
+
+- Toggle **Reduced motion** under **Settings → Preferences** in the Owlr panel,
+- Run **Owlr AI: Toggle Reduced Motion** from the Command Palette, or
+- Set `owlr.reducedMotion` to `true` in VS Code Settings (off by default).
+
+While reduced motion is on:
+
+- Unconfirmed read previews, `beforeEdit` frames, Claude Code live streams and
+  Codex drafts are skipped; cancelled or failed previews are never shown as
+  saved changes.
+- Each confirmed saved edit opens directly in its editor tab (preserving focus
+  and unsaved editor contents) with the changed lines highlighted, scrolling
+  only when the first changed range is outside the visible viewport.
+- **Follow**, your **Typing speed** preference (`owlr.charactersPerSecond`),
+  **Last AI Changes** and **AI Blame** line attribution remain intact.
+
+To switch back to standard replay, turn **Reduced motion** off in the Owlr
+panel, run **Owlr AI: Toggle Reduced Motion**, or set `owlr.reducedMotion` to
+`false`. Your existing Follow selection and manual or Auto typing speed resume
+without reconfiguring them.
 
 ## Subagents and sessions
 

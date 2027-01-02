@@ -5,7 +5,7 @@ const { readFileSync } = require("node:fs");
 const path = require("node:path");
 
 const updates = [], switches = [];
-const vscode = { ConfigurationTarget: { Global: 1 },
+const vscode = { ConfigurationTarget: { Global: 1, Workspace: 2 },
     workspace: { getConfiguration: () => ({ get: () => "off", update: (...args) => updates.push(args) }) },
     StatusBarAlignment: { Right: 2 }, ViewColumn: { Beside: -2, Two: 2 },
     Uri: { joinPath: (...parts) => parts.join("/") } };
@@ -29,6 +29,8 @@ test("the owl font and the panel are included in the extension manifest", () => 
     const icon = contributes.icons["owlr-owl"].default;
     assert.equal(readFileSync(path.resolve(__dirname, "..", icon.fontPath)).toString("ascii", 0, 4), "wOFF");
     assert.ok(contributes.commands.some(c => c.command === "owlr.showControls"));
+    assert.ok(contributes.commands.some(c => c.command === "owlr.toggleReducedMotion"));
+    assert.equal(contributes.configuration.properties["owlr.reducedMotion"].default, false);
     assert.ok(activationEvents.includes("onWebviewPanel:owlr.controls"));
 });
 
@@ -189,7 +191,7 @@ test("live writing is offered only to someone following Claude Code in Auto", as
     const state = { connected: 1, folders: 1, current: "auto", defaultTarget: "auto", speed: "Auto", name: "Auto" };
     await flush();
     for (const [change, agents, calls] of [[{ current: "off" }, detected, 0], [{ speed: "80 chars/s" }, detected, 0],
-        [{}, new Map([["codex", "cli"]]), 0], [{}, detected, 1]]) {
+        [{ reducedMotion: true }, detected, 0], [{}, new Map([["codex", "cli"]]), 0], [{}, detected, 1]]) {
         detected = agents;
         controls.update({ ...state, ...change });
         focus({ focused: true });
@@ -585,4 +587,27 @@ test("selection resolves the displayed key against the current list and ignores 
     await controls.followKey(targetKey(a));
     await controls.followKey("workbench.action.closeWindow");
     assert.deepEqual(selected, [a]);
+});
+
+test("reduced motion switch in the controls panel updates owlr.reducedMotion", async t => {
+    const writes = [];
+    let workspaceValue;
+    t.mock.method(vscode.workspace, "getConfiguration", () => ({
+        get: () => "off",
+        inspect: () => ({ workspaceValue }),
+        update: (...args) => { writes.push(args); }
+    }));
+    const disposable = { dispose() {} };
+    vscode.commands = { registerCommand: () => disposable, executeCommand() {} };
+    vscode.window = {
+        registerWebviewPanelSerializer: () => disposable,
+        onDidChangeWindowState: () => disposable,
+        onDidEndTerminalShellExecution: () => disposable
+    };
+    const controls = new Controls({ extension: { packageJSON: { version: "1" } }, extensionUri: "root", extensionPath: "test",
+        subscriptions: [], globalState: memory() }, () => [], () => {}, { ready() {}, notify() {} }, () => {});
+    await controls.handleAction("reduced-motion", undefined, true);
+    workspaceValue = true;
+    await controls.handleAction("reduced-motion", undefined, false);
+    assert.deepEqual(writes, [["reducedMotion", true, 1], ["reducedMotion", false, 2]]);
 });

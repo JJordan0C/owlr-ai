@@ -17,6 +17,7 @@
     const fresh = new Map();
     const save = () => vscode.setState({ page, expanded });
     let newAgents = [];
+    let reducedMotion = false;
     function markSeen() {
         if (page !== "agents" || document.hidden || !newAgents.length) return;
         vscode.postMessage({ action: "seen", agents: newAgents.map(agent => agent.id) });
@@ -257,6 +258,8 @@
         renderAgents(data, busy);
         watch("editor", data.editor, data.pending);
         watch("terminal", data.terminal, data.pending);
+        reducedMotion = !!data.reducedMotion;
+        watch("reduced-motion", reducedMotion, data.pending);
         const warnings = [];
         if (!data.editor) warnings.push("Live edits off");
         if (!data.terminal) warnings.push("Terminal commands hidden");
@@ -290,6 +293,7 @@
     // The header owl looks at the pointer and blinks now and then.
     const owl = byId("owl");
     const still = matchMedia("(prefers-reduced-motion: reduce)");
+    const noMotion = () => still.matches || reducedMotion;
     const eyes = Array.from(owl.querySelectorAll(".eye"), eye => ({
         eye, pupil: eye.querySelector(".pupil"), cx: +eye.dataset.cx, cy: +eye.dataset.cy, x: 0, y: 0, tx: 0, ty: 0
     }));
@@ -299,7 +303,7 @@
     function glide(now) {
         frame = 0;
         // Ease by elapsed time so a throttled view still catches up quickly.
-        const ease = still.matches ? 1 : 1 - Math.exp(-Math.min(last ? now - last : 16, 200) / 70);
+        const ease = noMotion() ? 1 : 1 - Math.exp(-Math.min(last ? now - last : 16, 200) / 70);
         let moving = false;
         for (const e of eyes) {
             e.x += (e.tx - e.x) * ease;
@@ -332,7 +336,7 @@
     });
 
     function blink() {
-        if (!still.matches && !document.hidden) {
+        if (!noMotion() && !document.hidden) {
             for (const e of eyes) e.eye.setAttribute("transform", `translate(0 ${e.cy}) scale(1 0.12) translate(0 ${-e.cy})`);
             setTimeout(() => eyes.forEach(e => e.eye.removeAttribute("transform")), 130);
         }
