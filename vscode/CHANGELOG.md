@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Turn on **Reduced motion** in Owlr settings to jump straight to saved edits
+  without typing animations or live previews. Your Follow and typing speed
+  preferences stay the same.
+
 ## 0.1.35 - 2026-12-29
 
 ### Added
